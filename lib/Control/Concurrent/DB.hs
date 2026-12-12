@@ -6,36 +6,37 @@ import qualified Data.ByteString.Lazy as BS
 import Data.Wav
 import System.IO
 
+newtype DB = DB Sine
+
 runDB :: IO ()
 runDB = do
   hSetBuffering stdin NoBuffering
   hSetEcho stdin False
-  s <- newTVarIO $ Sine 44100 0.5 0 440
-  concurrently_ (ctrl s) (sine s)
+  db <- newTVarIO $ DB $ Sine 44100 0.5 0 440
+  concurrently_ (ctrl db) (sine $ (\(DB s) -> s) <$> readTVar db)
 
-ctrl :: TVar Sine -> IO ()
-ctrl s = loop
+ctrl :: TVar DB -> IO ()
+ctrl db = loop
   where
     loop = do
       c <- getChar
       case c of
-        'a' -> atomically (modifyTVar' s incAmp) >> loop
-        's' -> atomically (modifyTVar' s decAmp) >> loop
-        'd' -> atomically (modifyTVar' s incFreq) >> loop
-        'f' -> atomically (modifyTVar' s decFreq) >> loop
+        'a' -> atomically (modifyTVar' db $ \(DB s) -> DB $ incAmp s) >> loop
+        's' -> atomically (modifyTVar' db $ \(DB s) -> DB $ decAmp s) >> loop
+        'd' -> atomically (modifyTVar' db $ \(DB s) -> DB $ incFreq s) >> loop
+        'f' -> atomically (modifyTVar' db $ \(DB s) -> DB $ decFreq s) >> loop
         _   -> loop
 
 -- | sine gen with sample rate, amplitude, offset, frequency
 data Sine = Sine Double Double Double Double
 
-sine :: TVar Sine -> IO ()
-sine sVar = go 0
+sine :: STM Sine -> IO ()
+sine sineSTM = go 0
   where
     go phi = do
-      Sine sr a _ f <- readTVarIO sVar
-      let samp = a*sin (2*pi*phi)
-          phi' = phi + f / sr
-      either fail BS.putStr $ denorm 16 [samp]
+      Sine sr a _ f <- atomically sineSTM
+      either fail BS.putStr $ denorm 16 [a*sin(2*pi*phi)]
+      let phi' = phi + f / sr
       go $ if phi' >= 1 then phi' - 1 else phi'
 
 incAmp :: Sine -> Sine
