@@ -19,6 +19,7 @@ library
   hs-source-dirs:   lib
   exposed-modules:  Control.Concurrent.DB
   build-depends:
+    async,
     base < 5,
     bytestring,
     stm,
