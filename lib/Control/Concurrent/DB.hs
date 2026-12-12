@@ -6,14 +6,24 @@ import qualified Data.ByteString.Lazy as BS
 import Data.Wav
 import System.IO
 
-newtype DB = DB Sine
+data DB = DB [DB] | Sin Sine
+
+modifySine :: (Sine -> Sine) -> DB -> DB
+modifySine f = go
+  where
+    go (DB dbs) = DB $ go <$> dbs
+    go (Sin s) = Sin $ f s
+
+findSine :: DB -> Either String Sine
+findSine (DB (Sin s:_)) = Right s
+findSine _ = Left "cannot find sine"
 
 runDB :: IO ()
 runDB = do
   hSetBuffering stdin NoBuffering
   hSetEcho stdin False
-  db <- newTVarIO $ DB $ Sine 44100 0.5 0 440
-  concurrently_ (ctrl db) (sine $ (\(DB s) -> s) <$> readTVar db)
+  db <- newTVarIO $ DB [Sin $ Sine 44100 0.5 0 440]
+  concurrently_ (ctrl db) (sine $ findSine <$> readTVar db)
 
 ctrl :: TVar DB -> IO ()
 ctrl db = loop
@@ -21,20 +31,20 @@ ctrl db = loop
     loop = do
       c <- getChar
       case c of
-        'a' -> atomically (modifyTVar' db $ \(DB s) -> DB $ incAmp s) >> loop
-        's' -> atomically (modifyTVar' db $ \(DB s) -> DB $ decAmp s) >> loop
-        'd' -> atomically (modifyTVar' db $ \(DB s) -> DB $ incFreq s) >> loop
-        'f' -> atomically (modifyTVar' db $ \(DB s) -> DB $ decFreq s) >> loop
+        'a' -> atomically (modifyTVar' db $ modifySine incAmp) >> loop
+        's' -> atomically (modifyTVar' db $ modifySine decAmp) >> loop
+        'd' -> atomically (modifyTVar' db $ modifySine incFreq) >> loop
+        'f' -> atomically (modifyTVar' db $ modifySine decFreq) >> loop
         _   -> loop
 
 -- | sine gen with sample rate, amplitude, offset, frequency
 data Sine = Sine Double Double Double Double
 
-sine :: STM Sine -> IO ()
+sine :: STM (Either String Sine) -> IO ()
 sine sineSTM = go 0
   where
     go phi = do
-      Sine sr a _ f <- atomically sineSTM
+      Sine sr a _ f <- either fail return =<< atomically sineSTM
       either fail BS.putStr $ denorm 16 [a*sin(2*pi*phi)]
       let phi' = phi + f / sr
       go $ if phi' >= 1 then phi' - 1 else phi'
