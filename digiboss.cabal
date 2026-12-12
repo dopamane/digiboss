@@ -23,7 +23,6 @@ library
     base < 5,
     bytestring,
     stm,
-    tone,
     wav
 
 executable db

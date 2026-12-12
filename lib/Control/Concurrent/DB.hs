@@ -2,35 +2,50 @@ module Control.Concurrent.DB (runDB) where
 
 import Control.Concurrent.Async
 import Control.Concurrent.STM
-import Control.Monad
 import qualified Data.ByteString.Lazy as BS
 import Data.Wav
-import Sound.Tone
 import System.IO
 
 runDB :: IO ()
 runDB = do
   hSetBuffering stdin NoBuffering
   hSetEcho stdin False
-  g <- newTVarIO 0.5
-  concurrently_ (ctrl g) (sine g)
+  s <- newTVarIO $ Sine 44100 0.5 0 440
+  concurrently_ (ctrl s) (sine s)
 
-ctrl :: TVar Double -> IO ()
-ctrl g = loop
+ctrl :: TVar Sine -> IO ()
+ctrl s = loop
   where
     loop = do
       c <- getChar
       case c of
-        'a' -> atomically (modifyTVar' g (+ 0.1)) >> loop
-        's' -> atomically (modifyTVar' g (subtract 0.1)) >> loop
+        'a' -> atomically (modifyTVar' s incAmp) >> loop
+        's' -> atomically (modifyTVar' s decAmp) >> loop
+        'd' -> atomically (modifyTVar' s incFreq) >> loop
+        'f' -> atomically (modifyTVar' s decFreq) >> loop
         _   -> loop
 
-sine :: TVar Double -> IO ()
-sine gainVar = go $ tone 44100 1 0 440
+-- | sine gen with sample rate, amplitude, offset, frequency
+data Sine = Sine Double Double Double Double
+
+sine :: TVar Sine -> IO ()
+sine sVar = go 0
   where
-    go t = do
-      let (chunk, rest) = splitAt 4096 t
-      join $ atomically $ do
-        g <- readTVar gainVar
-        return $ either fail BS.putStr $ denorm 16 $ map (g*) chunk
-      go rest
+    go phi = do
+      Sine sr a _ f <- readTVarIO sVar
+      let samp = a*sin (2*pi*phi)
+          phi' = phi + f / sr
+      either fail BS.putStr $ denorm 16 [samp]
+      go $ if phi' >= 1 then phi' - 1 else phi'
+
+incAmp :: Sine -> Sine
+incAmp (Sine sr a o f) = Sine sr (a+0.1) o f
+
+decAmp :: Sine -> Sine
+decAmp (Sine sr a o f) = Sine sr (a-0.1) o f
+
+incFreq :: Sine -> Sine
+incFreq (Sine sr a o f) = Sine sr a o (f+10)
+
+decFreq :: Sine -> Sine
+decFreq (Sine sr a o f) = Sine sr a o (f-10)
