@@ -5,18 +5,18 @@ import Control.Concurrent.STM
 import Control.Exception
 import Control.Monad
 import qualified Data.ByteString.Lazy as BS
-import Data.Function
 import Data.Maybe
 import Data.Wav
 import System.IO
 
-data DB = DB [DB] | Sin String Sine
+data DB = DB [DB] | Sin String Sine | Player String String
 
 modifySine :: String -> (Sine -> Sine) -> DB -> DB
-modifySine l f = go
+modifySine l f (DB dbs) = DB $ map byLabel dbs
   where
-    go (DB dbs) = DB $ go <$> dbs
-    go (Sin n s) = Sin n $ applyWhen (n == l) f s
+    byLabel (Sin n s) | n == l = Sin n $ f s
+    byLabel db = db
+modifySine _ _ db = db
 
 lookupSine :: String -> DB -> Maybe Sine
 lookupSine l (DB dbs) = listToMaybe [s | Sin n s <- dbs, n == l]
@@ -37,6 +37,10 @@ runSine :: TVar DB -> TChan (IO ()) -> String -> Sine -> STM ()
 runSine db jb n s = do
   modifyTVar' db $ addSine n s
   writeTChan jb $ sine $ lookupSine n <$> readTVar db
+
+addPlayer :: String -> String -> DB -> DB
+addPlayer l s (DB dbs) = DB $ Player l s : dbs
+addPlayer _ _ db = db
 
 runDB :: IO ()
 runDB = do
