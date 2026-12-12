@@ -2,6 +2,7 @@ module Control.Concurrent.DB (runDB) where
 
 import Control.Concurrent.Async
 import Control.Concurrent.STM
+import Control.Monad
 import qualified Data.ByteString.Lazy as BS
 import Data.Wav
 import System.IO
@@ -23,7 +24,13 @@ runDB = do
   hSetBuffering stdin NoBuffering
   hSetEcho stdin False
   db <- newTVarIO $ DB [Sin $ Sine 44100 0.5 0 440]
-  race_ (ctrl db) (sine $ findSine <$> readTVar db)
+  jb <- newTChanIO
+  run jb $ ctrl db
+  run jb $ sine $ findSine <$> readTVar db
+  replicateConcurrently_ 64 $ forever $ join $ atomically $ readTChan jb
+
+run :: TChan (IO ()) -> IO () -> IO ()
+run jb = atomically . writeTChan jb
 
 ctrl :: TVar DB -> IO ()
 ctrl db = loop
