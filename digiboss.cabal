@@ -18,7 +18,12 @@ library
   ghc-options:      -Wall -O2
   hs-source-dirs:   lib
   exposed-modules:  Control.Concurrent.DB
-  build-depends:    base < 5
+  build-depends:
+    base < 5,
+    bytestring,
+    stm,
+    tone,
+    wav
 
 executable db
   default-language: Haskell2010
