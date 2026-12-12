@@ -31,14 +31,12 @@ addSine db jb s = do
 
 runDB :: IO ()
 runDB = do
-  hSetBuffering stdin NoBuffering
-  hSetEcho stdin False
   db <- newTVarIO $ DB []
   jb <- newTChanIO
-  race_ (ctrl db jb) $ replicateConcurrently_ 64 $ forever $ join $ atomically $ readTChan jb
+  race_ (kybd db jb) $ replicateConcurrently_ 64 $ forever $ join $ atomically $ readTChan jb
 
-ctrl :: TVar DB -> TChan (IO ()) -> IO ()
-ctrl db jb = loop
+kybd :: TVar DB -> TChan (IO ()) -> IO ()
+kybd db jb = hSetBuffering stdin NoBuffering >> hSetEcho stdin False >> loop
   where
     loop = do
       c <- getChar
