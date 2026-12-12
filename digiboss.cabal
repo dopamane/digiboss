@@ -2,50 +2,43 @@ cabal-version:      3.0
 name:               digiboss
 version:            0.1.0.0
 synopsis:           realtime synth
--- description:
 homepage:           https://github.com/dopamane/digiboss
 license:            MIT
 license-file:       LICENSE
 author:             dopamane
 maintainer:         dwc1295@gmail.com
--- copyright:
+copyright:          David Cox
 category:           Sound
 build-type:         Simple
 extra-doc-files:    CHANGELOG.md
--- extra-source-files:
-
-common warnings
-    ghc-options: -Wall
+                    README.md
 
 library
-    import:           warnings
-    exposed-modules:  MyLib
-    -- other-modules:
-    -- other-extensions:
-    build-depends:    base ^>=4.20.2.0
-    hs-source-dirs:   lib
-    default-language: Haskell2010
+  default-language: Haskell2010
+  ghc-options:      -Wall -O2
+  hs-source-dirs:   lib
+  exposed-modules:  MyLib
+  build-depends:    base < 5
 
-executable digiboss
-    import:           warnings
-    main-is:          Main.hs
-    -- other-modules:
-    -- other-extensions:
-    build-depends:
-        base ^>=4.20.2.0,
-        digiboss
+executable db
+  default-language: Haskell2010
+  ghc-options:      -Wall -O2 -threaded
+  hs-source-dirs:   exe
+  other-modules:    Paths_digiboss
+  autogen-modules:  Paths_digiboss
+  main-is:          Main.hs
+  build-depends:
+    base < 5,
+    digiboss
 
-    hs-source-dirs:   exe
-    default-language: Haskell2010
-
-test-suite digiboss-test
-    import:           warnings
-    default-language: Haskell2010
-    -- other-modules:
-    -- other-extensions:
-    type:             exitcode-stdio-1.0
-    hs-source-dirs:   test
-    main-is:          Main.hs
-    build-depends:
-        base ^>=4.20.2.0,
-        digiboss
+test-suite test
+  default-language: Haskell2010
+  ghc-options:      -Wall -O2 -threaded
+  hs-source-dirs:   test
+  other-modules:    Paths_digiboss
+  autogen-modules:  Paths_digiboss
+  main-is:          Main.hs
+  type:             exitcode-stdio-1.0
+  build-depends:
+    base < 5,
+    digiboss
