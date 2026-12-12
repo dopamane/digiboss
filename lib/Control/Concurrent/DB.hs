@@ -5,29 +5,38 @@ import Control.Concurrent.STM
 import Control.Exception
 import Control.Monad
 import qualified Data.ByteString.Lazy as BS
+import Data.Function
+import Data.Maybe
 import Data.Wav
 import System.IO
 
-data DB = DB [DB] | Sin Sine
+data DB = DB [DB] | Sin String Sine
 
-modifySine :: (Sine -> Sine) -> DB -> DB
-modifySine f = go
+modifySine :: String -> (Sine -> Sine) -> DB -> DB
+modifySine l f = go
   where
     go (DB dbs) = DB $ go <$> dbs
-    go (Sin s) = Sin $ f s
+    go (Sin n s) = Sin n $ applyWhen (n == l) f s
 
-findSine :: DB -> Either String Sine
-findSine (DB (Sin s:_)) = Right s
-findSine _ = Left "cannot find sine"
+lookupSine :: String -> DB -> Maybe Sine
+lookupSine l (DB dbs) = listToMaybe [s | Sin n s <- dbs, n == l]
+lookupSine _ _ = Nothing
 
-addSine :: TVar DB -> TChan (IO ()) -> Sine -> STM ()
-addSine db jb s = do
-  d <- readTVar db
-  case d of
-    DB dbs -> do
-      writeTVar db $ DB $ Sin s : dbs
-      writeTChan jb $ sine $ findSine <$> readTVar db
-    _ -> throwSTM $ DBErr "invalid state"
+addSine :: String -> Sine -> DB -> DB
+addSine n s (DB dbs) = DB $ Sin n s : dbs
+addSine _ _ db = db
+
+rmSine :: String -> DB -> DB
+rmSine n (DB dbs) = DB $ filter byLabel dbs
+  where
+    byLabel (Sin l _) = n /= l
+    byLabel _ = True
+rmSine _ db = db
+
+runSine :: TVar DB -> TChan (IO ()) -> String -> Sine -> STM ()
+runSine db jb n s = do
+  modifyTVar' db $ addSine n s
+  writeTChan jb $ sine $ lookupSine n <$> readTVar db
 
 runDB :: IO ()
 runDB = do
@@ -42,24 +51,32 @@ kybd db jb = hSetBuffering stdin NoBuffering >> hSetEcho stdin False >> loop
       c <- getChar
       case c of
         'q' -> return ()
-        'w' -> atomically (addSine db jb $ Sine 44100 0.5 0 440) >> loop
-        'a' -> atomically (modifyTVar' db $ modifySine incAmp) >> loop
-        's' -> atomically (modifyTVar' db $ modifySine decAmp) >> loop
-        'd' -> atomically (modifyTVar' db $ modifySine incFreq) >> loop
-        'f' -> atomically (modifyTVar' db $ modifySine decFreq) >> loop
+        'w' -> atomically (runSine db jb "sine1" $ Sine 44100 0.5 0 440) >> loop
+        'e' -> atomically (modifyTVar' db $ rmSine "sine1") >> loop
+        'a' -> atomically (modifyTVar' db $ modifySine "sine1" incAmp) >> loop
+        's' -> atomically (modifyTVar' db $ modifySine "sine1" decAmp) >> loop
+        'd' -> atomically (modifyTVar' db $ modifySine "sine1" incFreq) >> loop
+        'f' -> atomically (modifyTVar' db $ modifySine "sine1" decFreq) >> loop
         _   -> loop
 
 -- | sine gen with sample rate, amplitude, offset, frequency
 data Sine = Sine Double Double Double Double
 
-sine :: STM (Either String Sine) -> IO ()
-sine sineSTM = go 0
+sine :: STM (Maybe Sine) -> IO ()
+sine sineSTM = do
+  sM <- atomically sineSTM
+  case sM of
+    Nothing -> return ()
+    Just (Sine _ _ o _) -> go o
   where
     go phi = do
-      Sine sr a _ f <- either fail return =<< atomically sineSTM
-      either fail BS.putStr $ denorm 16 [a*sin(2*pi*phi)]
-      let phi' = phi + f / sr
-      go $ if phi' >= 1 then phi' - 1 else phi'
+      sM <- atomically sineSTM
+      case sM of
+        Nothing -> return ()
+        Just (Sine sr a _ f) -> do
+          either fail BS.putStr $ denorm 16 [a*sin(2*pi*phi)]
+          let phi' = phi + f / sr
+          go $ if phi' >= 1 then phi' - 1 else phi'
 
 incAmp :: Sine -> Sine
 incAmp (Sine sr a o f) = Sine sr (a+0.1) o f
