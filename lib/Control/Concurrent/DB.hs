@@ -23,7 +23,7 @@ runDB = do
   hSetBuffering stdin NoBuffering
   hSetEcho stdin False
   db <- newTVarIO $ DB [Sin $ Sine 44100 0.5 0 440]
-  concurrently_ (ctrl db) (sine $ findSine <$> readTVar db)
+  race_ (ctrl db) (sine $ findSine <$> readTVar db)
 
 ctrl :: TVar DB -> IO ()
 ctrl db = loop
@@ -31,6 +31,7 @@ ctrl db = loop
     loop = do
       c <- getChar
       case c of
+        'q' -> return ()
         'a' -> atomically (modifyTVar' db $ modifySine incAmp) >> loop
         's' -> atomically (modifyTVar' db $ modifySine decAmp) >> loop
         'd' -> atomically (modifyTVar' db $ modifySine incFreq) >> loop
