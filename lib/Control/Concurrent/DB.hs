@@ -204,7 +204,7 @@ clip d
   | otherwise = d
 
 mixer :: TVar DB -> String -> IO ()
-mixer db n = race_ (atomically $ check . isNothing . lookupLabel n =<< readTVar db) loop
+mixer db n = loop
   where
     loop = join $ atomically $ readTVar db >>= \d -> case lookupLabel n d of
       Just (Mix _ is q) -> do
