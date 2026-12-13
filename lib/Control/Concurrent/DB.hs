@@ -174,9 +174,15 @@ player samplesSTM existsSTM = race_ (atomically $ check . not =<< existsSTM) $
     Nothing -> fail "player: no stdin"
     Just ih -> do
       hSetBuffering ih NoBuffering >> hSetBinaryMode ih True
-      forever $ either fail (BS.hPutStr ih) . denorm 16 =<< atomically samplesSTM
+      forever $ either fail (BS.hPutStr ih) . denorm 16 . map clip =<< atomically samplesSTM
   where
     args = ["-t", "raw", "-f", "S16_LE", "-r", "44100", "-c", "1"]
+
+clip :: Double -> Double
+clip d
+  | d >  1 =  1
+  | d < -1 = -1
+  | otherwise = d
 
 mixer :: STM [Double] -> STM Bool -> TBQueue Double -> IO ()
 mixer inputsSTM existsSTM out = race_ (atomically $ check . not =<< existsSTM) $
