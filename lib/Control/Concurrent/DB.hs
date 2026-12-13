@@ -62,8 +62,8 @@ rmSine n (DB dbs) = DB $ filter byLabel dbs
     byLabel _ = True
 rmSine _ db = db
 
-runSine :: TVar DB -> TChan (IO ()) -> String -> Osc -> Bool -> STM ()
-runSine db jb n s en = do
+runOsc :: TVar DB -> TChan (IO ()) -> String -> Osc -> Bool -> STM ()
+runOsc db jb n s en = do
   t <- newTBQueue qlen
   modifyTVar' db $ addDB $ Osc n s en t
   writeTChan jb $ sine db n
@@ -135,7 +135,7 @@ kybd db jb = hSetBuffering stdin LineBuffering >> hSetEcho stdin True >> loop
       l <- getLine
       case l of
         "q" -> return ()
-        "w" -> atomically (runSine db jb "sine1" (Sine 44100 0.5 0 440) True) >> loop
+        "w" -> atomically (runOsc db jb "sine1" (Sine 44100 0.5 0 440) True) >> loop
         "e" -> atomically (modifyTVar' db $ rmSine "sine1") >> loop
         "r" -> atomically (runPlay db jb "play1" "mix1") >> loop
         "t" -> atomically (modifyTVar' db $ rmPlay "play1") >> loop
@@ -148,13 +148,16 @@ kybd db jb = hSetBuffering stdin LineBuffering >> hSetEcho stdin True >> loop
         _   -> case words l of
           ["tone", hz] -> do
             atomically $ do
-              runSine db jb "sine1" (Sine 44100 0.5 0 $ read hz) True
+              runOsc db jb "sine1" (Sine 44100 0.5 0 $ read hz) True
               runPlay db jb "play1" "sine1"
             loop
           ["osc", "tog", lbl] -> do
             atomically $ modifyTVar' db $ modifyLabel lbl $ \d -> case d of
               Osc n s en q -> Osc n s (not en) q
               _ -> d
+            loop
+          ["new","osc","sin",lbl] -> do
+            atomically $ runOsc db jb lbl (Sine 44100 0.5 0 440) False
             loop
           _ -> loop
 
