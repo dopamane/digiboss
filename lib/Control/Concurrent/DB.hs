@@ -15,10 +15,10 @@ import Paths_digiboss
 import System.IO
 import System.Process
 
-data DB = DB [DB] | Osc String Osc (TBQueue Double) | Play String String
+data DB = DB [DB] | Osc String Osc Bool (TBQueue Double) | Play String String
   | Mix String [String] (TBQueue Double) | Split String String [TBQueue Double]
   | Delay String String Double (TBQueue Double) | Amp String String Double (TBQueue Double)
-  | Wave FilePath (TBQueue Double) | Filt String String [Double] (TBQueue Double)
+  | Wave FilePath (TBQueue Double)
   deriving Eq
 
 addDB :: DB -> DB -> DB
@@ -29,40 +29,48 @@ lookupLabel :: String -> DB -> Maybe DB
 lookupLabel l = go
   where
     go (DB dbs) = listToMaybe $ mapMaybe go dbs
-    go db@(Osc n _ _) = guard (n == l) $> db
+    go db@(Osc n _ _ _) = guard (n == l) $> db
     go db@(Play n _) = guard (n == l) $> db
     go db@(Mix n _ _) = guard (n == l) $> db
+    go db@(Split n _ _) = guard (n == l) $> db
+    go db@(Delay n _ _ _) = guard (n == l) $> db
+    go db@(Amp n _ _ _) = guard (n == l) $> db
+    go db@(Wave n _) = guard (n == l) $> db
 
 modifyLabel :: String -> (DB -> DB) -> DB -> DB
 modifyLabel l f = go
   where
     go (DB dbs) = DB $ map go dbs
-    go db@(Osc n _ _) = applyWhen (n == l) f db
+    go db@(Osc n _ _ _) = applyWhen (n == l) f db
     go db@(Play n _) = applyWhen (n == l) f db
     go db@(Mix n _ _) = applyWhen (n == l) f db
+    go db@(Split n _ _) = applyWhen (n == l) f db
+    go db@(Delay n _ _ _) = applyWhen (n == l) f db
+    go db@(Amp n _ _ _) = applyWhen (n == l) f db
+    go db@(Wave n _) = applyWhen (n == l) f db
 
 modifySine :: String -> (Osc -> Osc) -> DB -> DB
 modifySine l f = modifyLabel l go
   where
-    go (Osc n s t) = Osc n (f s) t
+    go (Osc n s e t) = Osc n (f s) e t
     go db = db
 
 lookupSine :: String -> DB -> Maybe (Osc, TBQueue Double)
 lookupSine l db = case lookupLabel l db of
-  Just (Osc _ s t) -> Just (s, t)
+  Just (Osc _ s _ t) -> Just (s, t)
   _ -> Nothing
 
 rmSine :: String -> DB -> DB
 rmSine n (DB dbs) = DB $ filter byLabel dbs
   where
-    byLabel (Osc l _ _) = n /= l
+    byLabel (Osc l _ _ _) = n /= l
     byLabel _ = True
 rmSine _ db = db
 
 runSine :: TVar DB -> TChan (IO ()) -> String -> Osc -> STM ()
 runSine db jb n s = do
   t <- newTBQueue qlen
-  modifyTVar' db $ addDB $ Osc n s t
+  modifyTVar' db $ addDB $ Osc n s True t
   writeTChan jb $ sine $ lookupSine n <$> readTVar db
 
 existPlay :: String -> DB -> Bool
@@ -83,7 +91,7 @@ runPlay :: TVar DB -> TChan (IO ()) -> String -> String -> STM ()
 runPlay db jb n s = do
   srcM <- lookupLabel s <$> readTVar db
   let qM = case srcM of
-        Just (Osc _ _ q) -> Just q
+        Just (Osc _ _ _ q) -> Just q
         Just (Mix _ _ q) -> Just q
         _ -> Nothing
   case qM of
@@ -113,7 +121,7 @@ runMix db jb n is = do
   let inputs = forM is $ \inp -> do
         iM <- lookupLabel inp <$> readTVar db
         case iM of
-          Just (Osc _ _ iq) -> readTBQueue iq
+          Just (Osc _ _ _ iq) -> readTBQueue iq
           Just (Mix _ _ iq) -> readTBQueue iq
           _ -> throwSTM $ DBErr $ "mix: input does not exist for label " ++ inp
   writeTChan jb $ mixer inputs (existMixer n <$> readTVar db) q
@@ -186,8 +194,9 @@ player samplesSTM existsSTM = race_ (atomically $ check . not =<< existsSTM) $
   withCreateProcess aplay $ \ihM ohM ehM _ -> case (ihM,ohM,ehM) of
     (Just ih, Just oh, Just eh) -> race_ (ignore oh) $ race_ (ignore eh) $ do
       hSetBuffering ih NoBuffering >> hSetBinaryMode ih True
-      forever $ atomically samplesSTM >>= \samples ->
-        either (throwIO . DBErr) (BS.hPutStr ih) $ denorm 16 $ map clip samples
+      forever $ join $ atomically $ samplesSTM >>= \samples -> do
+        check $ not $ null samples
+        return $ either (throwIO . DBErr) (BS.hPutStr ih) $ denorm 16 $ map clip samples
     _ -> throwIO $ DBErr "player: process misconfigured"
   where
     ignore h = forever $ void $ BSS.hGetSome h 4096
@@ -218,10 +227,14 @@ instance Exception DBErr
 
 renderDB :: DB -> String
 renderDB (DB dbs) = unlines $ map renderDB dbs
-renderDB (Osc n _ _) = "osc " ++ n
-renderDB (Play n src) = unwords ["play",n,"src="++src]
-renderDB (Mix n is _) = unwords ["mix",n,unwords["src="++i|i <- is]]
-renderDB (Split n i os) = unwords ["split",n,"src="++i,"out="++show (length os)]
+renderDB (Osc n (Sine sr a o f) en _) = unwords["osc",n,"sine",show sr++"/s"
+  ,show a++"x",show o++"r",show f++"hz",if en then "on" else "off"]
+renderDB (Play n src) = unwords ["play",n,"in="++src]
+renderDB (Mix n is _) = unwords ["mix",n,unwords["in="++i|i <- is]]
+renderDB (Split n i os) = unwords ["split",n,"in="++i,"out="++show (length os)]
+renderDB (Delay n i t _) = unwords ["delay",n,"in="++i,show t ++ " s"]
+renderDB (Amp n i g _) = unwords ["amp",n,"in="++i,show g ++ "x"]
+renderDB (Wave f _) = unwords ["wav",f]
 
 ui :: TVar DB -> IO ()
 ui db = do
