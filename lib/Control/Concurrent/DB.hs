@@ -124,22 +124,22 @@ runDB = do
     replicateConcurrently_ 64 $ forever $ join $ atomically $ readTChan jb
 
 kybd :: TVar DB -> TChan (IO ()) -> IO ()
-kybd db jb = hSetBuffering stdin NoBuffering >> hSetEcho stdin False >> loop
+kybd db jb = hSetBuffering stdin LineBuffering >> hSetEcho stdin True >> loop
   where
     loop = do
-      c <- getChar
-      case c of
-        'q' -> return ()
-        'w' -> atomically (runSine db jb "sine1" $ Sine 44100 0.5 0 440) >> loop
-        'e' -> atomically (modifyTVar' db $ rmSine "sine1") >> loop
-        'r' -> atomically (runPlayer db jb "player1" "mixer1") >> loop
-        't' -> atomically (modifyTVar' db $ rmPlayer "player1") >> loop
-        'y' -> atomically (runMixer db jb "mixer1" ["sine1"]) >> loop
-        'u' -> atomically (modifyTVar' db $ rmMixer "mixer1") >> loop
-        'a' -> atomically (modifyTVar' db $ modifySine "sine1" incAmp) >> loop
-        's' -> atomically (modifyTVar' db $ modifySine "sine1" decAmp) >> loop
-        'd' -> atomically (modifyTVar' db $ modifySine "sine1" incFreq) >> loop
-        'f' -> atomically (modifyTVar' db $ modifySine "sine1" decFreq) >> loop
+      l <- getLine
+      case l of
+        "q" -> return ()
+        "w" -> atomically (runSine db jb "sine1" $ Sine 44100 0.5 0 440) >> loop
+        "e" -> atomically (modifyTVar' db $ rmSine "sine1") >> loop
+        "r" -> atomically (runPlayer db jb "player1" "mixer1") >> loop
+        "t" -> atomically (modifyTVar' db $ rmPlayer "player1") >> loop
+        "y" -> atomically (runMixer db jb "mixer1" ["sine1"]) >> loop
+        "u" -> atomically (modifyTVar' db $ rmMixer "mixer1") >> loop
+        "a" -> atomically (modifyTVar' db $ modifySine "sine1" incAmp) >> loop
+        "s" -> atomically (modifyTVar' db $ modifySine "sine1" decAmp) >> loop
+        "d" -> atomically (modifyTVar' db $ modifySine "sine1" incFreq) >> loop
+        "f" -> atomically (modifyTVar' db $ modifySine "sine1" decFreq) >> loop
         _   -> loop
 
 -- | sine gen with sample rate, amplitude, offset, frequency
@@ -224,7 +224,7 @@ ui db = do
       join $ atomically $ readTVar db >>= \d' -> check (d /= d') $> loop d'
 
 display :: DB -> String
-display d = unlines ["Digi₿0$$ v" ++ showVersion version, renderDB d]
+display d = unlines ["Digi₿0$$ v" ++ showVersion version, renderDB d] ++ "> "
 
 clearScreen :: String
 clearScreen = "\x1b[2J\x1b[H"
