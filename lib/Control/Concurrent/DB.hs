@@ -146,6 +146,9 @@ kybd db jb = hSetBuffering stdin LineBuffering >> hSetEcho stdin True >> loop
           ["new","osc","sin",lbl] -> do
             atomically $ runOsc db jb lbl (Sine 44100 0.5 0 440) False
             loop
+          ("new":"mix":lbl:inp) -> do
+            atomically $ runMix db jb lbl inp
+            loop
           _ -> loop
 
 -- | sine gen with sample rate, amplitude, offset, frequency
