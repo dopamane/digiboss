@@ -15,8 +15,8 @@ import Paths_digiboss
 import System.IO
 import System.Process
 
-data DB = DB [DB] | Sin String Sine (TBQueue Double) | Player String String
-  | Mixer String [String] (TBQueue Double)
+data DB = DB [DB] | Sin String Sine (TBQueue Double) | Play String String
+  | Mix String [String] (TBQueue Double) | Split String String [TBQueue Double]
   deriving Eq
 
 addDB :: DB -> DB -> DB
@@ -28,16 +28,16 @@ lookupLabel l = go
   where
     go (DB dbs) = listToMaybe $ mapMaybe go dbs
     go db@(Sin n _ _) = guard (n == l) $> db
-    go db@(Player n _) = guard (n == l) $> db
-    go db@(Mixer n _ _) = guard (n == l) $> db
+    go db@(Play n _) = guard (n == l) $> db
+    go db@(Mix n _ _) = guard (n == l) $> db
 
 modifyLabel :: String -> (DB -> DB) -> DB -> DB
 modifyLabel l f = go
   where
     go (DB dbs) = DB $ map go dbs
     go db@(Sin n _ _) = applyWhen (n == l) f db
-    go db@(Player n _) = applyWhen (n == l) f db
-    go db@(Mixer n _ _) = applyWhen (n == l) f db
+    go db@(Play n _) = applyWhen (n == l) f db
+    go db@(Mix n _ _) = applyWhen (n == l) f db
 
 modifySine :: String -> (Sine -> Sine) -> DB -> DB
 modifySine l f = modifyLabel l go
@@ -63,57 +63,57 @@ runSine db jb n s = do
   modifyTVar' db $ addDB $ Sin n s t
   writeTChan jb $ sine $ lookupSine n <$> readTVar db
 
-existPlayer :: String -> DB -> Bool
-existPlayer l (DB dbs) = any match dbs
+existPlay :: String -> DB -> Bool
+existPlay l (DB dbs) = any match dbs
   where
-    match (Player n _) = n == l
+    match (Play n _) = n == l
     match _ = False
-existPlayer _ _ = False
+existPlay _ _ = False
 
-rmPlayer :: String -> DB -> DB
-rmPlayer n (DB dbs) = DB $ filter byLabel dbs
+rmPlay :: String -> DB -> DB
+rmPlay n (DB dbs) = DB $ filter byLabel dbs
   where
-    byLabel (Player l _) = n /= l
+    byLabel (Play l _) = n /= l
     byLabel _ = True
-rmPlayer _ db = db
+rmPlay _ db = db
 
-runPlayer :: TVar DB -> TChan (IO ()) -> String -> String -> STM ()
-runPlayer db jb n s = do
+runPlay :: TVar DB -> TChan (IO ()) -> String -> String -> STM ()
+runPlay db jb n s = do
   srcM <- lookupLabel s <$> readTVar db
   let qM = case srcM of
         Just (Sin _ _ q) -> Just q
-        Just (Mixer _ _ q) -> Just q
+        Just (Mix _ _ q) -> Just q
         _ -> Nothing
   case qM of
     Nothing -> return ()
     Just q -> do
-      modifyTVar' db $ addDB $ Player n s
-      writeTChan  jb $ player (flushTBQueue q) (existPlayer n <$> readTVar db)
+      modifyTVar' db $ addDB $ Play n s
+      writeTChan  jb $ player (flushTBQueue q) (existPlay n <$> readTVar db)
 
-lookupMixer :: String -> DB -> Maybe ([String], TBQueue Double)
-lookupMixer l (DB dbs) = listToMaybe [(inps,out)|Mixer n inps out <- dbs, n==l]
-lookupMixer _ _ = Nothing
+lookupMix :: String -> DB -> Maybe ([String], TBQueue Double)
+lookupMix l (DB dbs) = listToMaybe [(inps,out)|Mix n inps out <- dbs, n==l]
+lookupMix _ _ = Nothing
 
 existMixer :: String -> DB -> Bool
-existMixer l = isJust . lookupMixer l
+existMixer l = isJust . lookupMix l
 
-rmMixer :: String -> DB -> DB
-rmMixer l (DB dbs) = DB $ filter byLabel dbs
+rmMix :: String -> DB -> DB
+rmMix l (DB dbs) = DB $ filter byLabel dbs
   where
-    byLabel (Mixer n _ _) = n /= l
+    byLabel (Mix n _ _) = n /= l
     byLabel _ = True
-rmMixer _ db = db
+rmMix _ db = db
 
-runMixer :: TVar DB -> TChan (IO ()) -> String -> [String] -> STM ()
-runMixer db jb n is = do
+runMix :: TVar DB -> TChan (IO ()) -> String -> [String] -> STM ()
+runMix db jb n is = do
   q <- newTBQueue qlen
-  modifyTVar' db $ addDB $ Mixer n is q
+  modifyTVar' db $ addDB $ Mix n is q
   let inputs = forM is $ \inp -> do
         iM <- lookupLabel inp <$> readTVar db
         case iM of
           Just (Sin _ _ iq) -> readTBQueue iq
-          Just (Mixer _ _ iq) -> readTBQueue iq
-          _ -> throwSTM $ DBErr $ "mixer: input does not exist for label " ++ inp
+          Just (Mix _ _ iq) -> readTBQueue iq
+          _ -> throwSTM $ DBErr $ "mix: input does not exist for label " ++ inp
   writeTChan jb $ mixer inputs (existMixer n <$> readTVar db) q
 
 runDB :: IO ()
@@ -132,10 +132,10 @@ kybd db jb = hSetBuffering stdin LineBuffering >> hSetEcho stdin True >> loop
         "q" -> return ()
         "w" -> atomically (runSine db jb "sine1" $ Sine 44100 0.5 0 440) >> loop
         "e" -> atomically (modifyTVar' db $ rmSine "sine1") >> loop
-        "r" -> atomically (runPlayer db jb "player1" "mixer1") >> loop
-        "t" -> atomically (modifyTVar' db $ rmPlayer "player1") >> loop
-        "y" -> atomically (runMixer db jb "mixer1" ["sine1"]) >> loop
-        "u" -> atomically (modifyTVar' db $ rmMixer "mixer1") >> loop
+        "r" -> atomically (runPlay db jb "play1" "mix1") >> loop
+        "t" -> atomically (modifyTVar' db $ rmPlay "play1") >> loop
+        "y" -> atomically (runMix db jb "mix1" ["sine1"]) >> loop
+        "u" -> atomically (modifyTVar' db $ rmMix "mixer1") >> loop
         "a" -> atomically (modifyTVar' db $ modifySine "sine1" incAmp) >> loop
         "s" -> atomically (modifyTVar' db $ modifySine "sine1" decAmp) >> loop
         "d" -> atomically (modifyTVar' db $ modifySine "sine1" incFreq) >> loop
@@ -144,7 +144,7 @@ kybd db jb = hSetBuffering stdin LineBuffering >> hSetEcho stdin True >> loop
           ["tone", hz] -> do
             atomically $ do
               runSine db jb "sine1" $ Sine 44100 0.5 0 $ read hz
-              runPlayer db jb "player1" "sine1"
+              runPlay db jb "play1" "sine1"
             loop
           _ -> loop
 
@@ -217,8 +217,8 @@ instance Exception DBErr
 renderDB :: DB -> String
 renderDB (DB dbs) = unlines $ map renderDB dbs
 renderDB (Sin n _ _) = "sine " ++ n
-renderDB (Player n src) = unwords ["player",n,"src="++src]
-renderDB (Mixer n is _) = unwords ["mixer",n,unwords["src="++i|i <- is]]
+renderDB (Play n src) = unwords ["play",n,"src="++src]
+renderDB (Mix n is _) = unwords ["mix",n,unwords["src="++i|i <- is]]
 
 ui :: TVar DB -> IO ()
 ui db = do
