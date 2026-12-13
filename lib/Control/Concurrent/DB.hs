@@ -15,8 +15,10 @@ import Paths_digiboss
 import System.IO
 import System.Process
 
-data DB = DB [DB] | Sin String Sine (TBQueue Double) | Play String String
+data DB = DB [DB] | Osc String Osc (TBQueue Double) | Play String String
   | Mix String [String] (TBQueue Double) | Split String String [TBQueue Double]
+  | Delay String String Double (TBQueue Double) | Amp String String Double (TBQueue Double)
+  | Wave FilePath (TBQueue Double) | Filt String String [Double] (TBQueue Double)
   deriving Eq
 
 addDB :: DB -> DB -> DB
@@ -27,7 +29,7 @@ lookupLabel :: String -> DB -> Maybe DB
 lookupLabel l = go
   where
     go (DB dbs) = listToMaybe $ mapMaybe go dbs
-    go db@(Sin n _ _) = guard (n == l) $> db
+    go db@(Osc n _ _) = guard (n == l) $> db
     go db@(Play n _) = guard (n == l) $> db
     go db@(Mix n _ _) = guard (n == l) $> db
 
@@ -35,32 +37,32 @@ modifyLabel :: String -> (DB -> DB) -> DB -> DB
 modifyLabel l f = go
   where
     go (DB dbs) = DB $ map go dbs
-    go db@(Sin n _ _) = applyWhen (n == l) f db
+    go db@(Osc n _ _) = applyWhen (n == l) f db
     go db@(Play n _) = applyWhen (n == l) f db
     go db@(Mix n _ _) = applyWhen (n == l) f db
 
-modifySine :: String -> (Sine -> Sine) -> DB -> DB
+modifySine :: String -> (Osc -> Osc) -> DB -> DB
 modifySine l f = modifyLabel l go
   where
-    go (Sin n s t) = Sin n (f s) t
+    go (Osc n s t) = Osc n (f s) t
     go db = db
 
-lookupSine :: String -> DB -> Maybe (Sine, TBQueue Double)
+lookupSine :: String -> DB -> Maybe (Osc, TBQueue Double)
 lookupSine l db = case lookupLabel l db of
-  Just (Sin _ s t) -> Just (s, t)
+  Just (Osc _ s t) -> Just (s, t)
   _ -> Nothing
 
 rmSine :: String -> DB -> DB
 rmSine n (DB dbs) = DB $ filter byLabel dbs
   where
-    byLabel (Sin l _ _) = n /= l
+    byLabel (Osc l _ _) = n /= l
     byLabel _ = True
 rmSine _ db = db
 
-runSine :: TVar DB -> TChan (IO ()) -> String -> Sine -> STM ()
+runSine :: TVar DB -> TChan (IO ()) -> String -> Osc -> STM ()
 runSine db jb n s = do
   t <- newTBQueue qlen
-  modifyTVar' db $ addDB $ Sin n s t
+  modifyTVar' db $ addDB $ Osc n s t
   writeTChan jb $ sine $ lookupSine n <$> readTVar db
 
 existPlay :: String -> DB -> Bool
@@ -81,7 +83,7 @@ runPlay :: TVar DB -> TChan (IO ()) -> String -> String -> STM ()
 runPlay db jb n s = do
   srcM <- lookupLabel s <$> readTVar db
   let qM = case srcM of
-        Just (Sin _ _ q) -> Just q
+        Just (Osc _ _ q) -> Just q
         Just (Mix _ _ q) -> Just q
         _ -> Nothing
   case qM of
@@ -111,7 +113,7 @@ runMix db jb n is = do
   let inputs = forM is $ \inp -> do
         iM <- lookupLabel inp <$> readTVar db
         case iM of
-          Just (Sin _ _ iq) -> readTBQueue iq
+          Just (Osc _ _ iq) -> readTBQueue iq
           Just (Mix _ _ iq) -> readTBQueue iq
           _ -> throwSTM $ DBErr $ "mix: input does not exist for label " ++ inp
   writeTChan jb $ mixer inputs (existMixer n <$> readTVar db) q
@@ -149,9 +151,9 @@ kybd db jb = hSetBuffering stdin LineBuffering >> hSetEcho stdin True >> loop
           _ -> loop
 
 -- | sine gen with sample rate, amplitude, offset, frequency
-data Sine = Sine Double Double Double Double deriving Eq
+data Osc = Sine Double Double Double Double deriving Eq
 
-sine :: STM (Maybe (Sine, TBQueue Double)) -> IO ()
+sine :: STM (Maybe (Osc, TBQueue Double)) -> IO ()
 sine sineSTM = do
   sM <- atomically sineSTM
   case sM of
@@ -167,16 +169,16 @@ sine sineSTM = do
           let phi' = phi + f / sr
           return $ go $ if phi' >= 1 then phi' - 1 else phi'
 
-incAmp :: Sine -> Sine
+incAmp :: Osc -> Osc
 incAmp (Sine sr a o f) = Sine sr (a+0.1) o f
 
-decAmp :: Sine -> Sine
+decAmp :: Osc -> Osc
 decAmp (Sine sr a o f) = Sine sr (a-0.1) o f
 
-incFreq :: Sine -> Sine
+incFreq :: Osc -> Osc
 incFreq (Sine sr a o f) = Sine sr a o (f+10)
 
-decFreq :: Sine -> Sine
+decFreq :: Osc -> Osc
 decFreq (Sine sr a o f) = Sine sr a o (f-10)
 
 player :: STM [Double] -> STM Bool -> IO ()
@@ -216,9 +218,10 @@ instance Exception DBErr
 
 renderDB :: DB -> String
 renderDB (DB dbs) = unlines $ map renderDB dbs
-renderDB (Sin n _ _) = "sine " ++ n
+renderDB (Osc n _ _) = "osc " ++ n
 renderDB (Play n src) = unwords ["play",n,"src="++src]
 renderDB (Mix n is _) = unwords ["mix",n,unwords["src="++i|i <- is]]
+renderDB (Split n i os) = unwords ["split",n,"src="++i,"out="++show (length os)]
 
 ui :: TVar DB -> IO ()
 ui db = do
