@@ -85,6 +85,12 @@ rmMixer l (DB dbs) = DB $ filter byLabel dbs
     byLabel _ = True
 rmMixer _ db = db
 
+runMixer :: TVar DB -> TChan (IO ()) -> String -> [String] -> STM ()
+runMixer db jb n os = do
+  q <- newTBQueue 4096
+  modifyTVar' db $ addMixer n os q
+  writeTChan jb $ mixer undefined undefined undefined -- $ lookupSine n <$> readTVar db
+
 runDB :: IO ()
 runDB = do
   db <- newTVarIO $ DB []
@@ -147,6 +153,15 @@ player samplesSTM existsSTM = hSetBuffering stdout NoBuffering >> loop
       if not e then return (return ()) else do
         samples <- samplesSTM
         return $ either fail BS.putStr (denorm 16 samples) >> loop
+
+mixer :: STM [Double] -> STM Bool -> TBQueue Double -> IO ()
+mixer inputsSTM existsSTM out = loop
+  where
+    loop = join $ atomically $ do
+      e <- existsSTM
+      if not e then return (return ()) else do
+        writeTBQueue out . sum =<< inputsSTM
+        return loop
 
 newtype DBErr = DBErr String
   deriving (Eq, Read, Show)
