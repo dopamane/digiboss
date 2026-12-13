@@ -140,7 +140,13 @@ kybd db jb = hSetBuffering stdin LineBuffering >> hSetEcho stdin True >> loop
         "s" -> atomically (modifyTVar' db $ modifySine "sine1" decAmp) >> loop
         "d" -> atomically (modifyTVar' db $ modifySine "sine1" incFreq) >> loop
         "f" -> atomically (modifyTVar' db $ modifySine "sine1" decFreq) >> loop
-        _   -> loop
+        _   -> case words l of
+          ["tone", hz] -> do
+            atomically $ do
+              runSine db jb "sine1" $ Sine 44100 0.5 0 $ read hz
+              runPlayer db jb "player1" "sine1"
+            loop
+          _ -> loop
 
 -- | sine gen with sample rate, amplitude, offset, frequency
 data Sine = Sine Double Double Double Double deriving Eq
