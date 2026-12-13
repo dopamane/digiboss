@@ -149,15 +149,12 @@ osc db n = join $ atomically $ do
     Just (Osc _ (Sine _ _ o _) _ _) -> go o
     _ -> return ()
   where
-    go phi = join $ atomically $ do
-      d <- readTVar db
-      case lookupLabel n d of
-        Just (Osc _ (Sine sr a _ f) en q) -> do
-          check en
-          writeTBQueue q $ a*sin(2*pi*phi)
-          let phi' = phi + f / sr
-          return $ go $ if phi' >= 1 then phi' - 1 else phi'
-        _ -> return $ return ()
+    go phi = atomically (readTVar db) >>= \d -> case lookupLabel n d of
+      Just (Osc _ (Sine sr a _ f) en q) -> do
+        atomically $ writeTBQueue q $ if en then a*sin(2*pi*phi) else 0
+        let phi' = phi + f / sr
+        go $ if phi' >= 1 then phi' - 1 else phi'
+      _ -> return ()
 
 incAmp :: Osc -> Osc
 incAmp (Sine sr a o f) = Sine sr (a+0.1) o f
