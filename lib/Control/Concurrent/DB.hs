@@ -95,13 +95,6 @@ runPlay db jb n s = do
       modifyTVar' db $ addDB $ Play n s
       writeTChan  jb $ player (flushTBQueue q) (existPlay n <$> readTVar db)
 
-lookupMix :: String -> DB -> Maybe ([String], TBQueue Double)
-lookupMix l (DB dbs) = listToMaybe [(inps,out)|Mix n inps out <- dbs, n==l]
-lookupMix _ _ = Nothing
-
-existMixer :: String -> DB -> Bool
-existMixer l = isJust . lookupMix l
-
 rmMix :: String -> DB -> DB
 rmMix l (DB dbs) = DB $ filter byLabel dbs
   where
@@ -113,13 +106,7 @@ runMix :: TVar DB -> TChan (IO ()) -> String -> [String] -> STM ()
 runMix db jb n is = do
   q <- newTBQueue qlen
   modifyTVar' db $ addDB $ Mix n is q
-  let inputs = forM is $ \inp -> do
-        iM <- lookupLabel inp <$> readTVar db
-        case iM of
-          Just (Osc _ _ _ iq) -> readTBQueue iq
-          Just (Mix _ _ iq) -> readTBQueue iq
-          _ -> throwSTM $ DBErr $ "mix: input does not exist for label " ++ inp
-  writeTChan jb $ mixer inputs (existMixer n <$> readTVar db) q
+  writeTChan jb $ mixer db n
 
 runDB :: IO ()
 runDB = do
@@ -216,9 +203,20 @@ clip d
   | d < -1 = -1
   | otherwise = d
 
-mixer :: STM [Double] -> STM Bool -> TBQueue Double -> IO ()
-mixer inputsSTM existsSTM out = race_ (atomically $ check . not =<< existsSTM) $
-  forever $ atomically $ writeTBQueue out . sum =<< inputsSTM
+mixer :: TVar DB -> String -> IO ()
+mixer db n = race_ (atomically $ check . isNothing . lookupLabel n =<< readTVar db) loop
+  where
+    loop = join $ atomically $ readTVar db >>= \d -> case lookupLabel n d of
+      Just (Mix _ is q) -> do
+        inMs <- forM is $ \l -> case lookupLabel l d of
+          Just (Osc _ _ _ iq) -> tryReadTBQueue iq
+          Just (Mix _ _ iq) -> tryReadTBQueue iq
+          _ -> throwSTM $ DBErr $ "mix: input does not exist for label " ++ l
+        let vs = catMaybes inMs
+        when (null vs) retry
+        writeTBQueue q $ sum vs
+        return loop
+      _ -> return $ return ()
 
 qlen :: Num a => a
 qlen = 4096
