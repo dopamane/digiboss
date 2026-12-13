@@ -100,10 +100,16 @@ rmMixer l (DB dbs) = DB $ filter byLabel dbs
 rmMixer _ db = db
 
 runMixer :: TVar DB -> TChan (IO ()) -> String -> [String] -> STM ()
-runMixer db jb n os = do
+runMixer db jb n is = do
   q <- newTBQueue 4096
-  modifyTVar' db $ addDB $ Mixer n os q
-  writeTChan jb $ mixer undefined undefined undefined
+  modifyTVar' db $ addDB $ Mixer n is q
+  let inputs = forM is $ \inp -> do
+        iM <- lookupLabel inp <$> readTVar db
+        case iM of
+          Just (Sin _ _ iq) -> readTBQueue iq
+          Just (Mixer _ _ iq) -> readTBQueue iq
+          _ -> throwSTM $ DBErr $ "mixer: input does not exist for label " ++ inp
+  writeTChan jb $ mixer inputs (existMixer n <$> readTVar db) q
 
 runDB :: IO ()
 runDB = do
@@ -120,8 +126,10 @@ kybd db jb = hSetBuffering stdin NoBuffering >> hSetEcho stdin False >> loop
         'q' -> return ()
         'w' -> atomically (runSine db jb "sine1" $ Sine 44100 0.5 0 440) >> loop
         'e' -> atomically (modifyTVar' db $ rmSine "sine1") >> loop
-        'r' -> atomically (runPlayer db jb "player1" "sine1") >> loop
+        'r' -> atomically (runPlayer db jb "player1" "mixer1") >> loop
         't' -> atomically (modifyTVar' db $ rmPlayer "player1") >> loop
+        'y' -> atomically (runMixer db jb "mixer1" ["sine1"]) >> loop
+        'u' -> atomically (modifyTVar' db $ rmMixer "mixer1") >> loop
         'a' -> atomically (modifyTVar' db $ modifySine "sine1" incAmp) >> loop
         's' -> atomically (modifyTVar' db $ modifySine "sine1" decAmp) >> loop
         'd' -> atomically (modifyTVar' db $ modifySine "sine1" incFreq) >> loop
@@ -169,13 +177,8 @@ player samplesSTM existsSTM = hSetBuffering stdout NoBuffering >> loop
         return $ either fail BS.putStr (denorm 16 samples) >> loop
 
 mixer :: STM [Double] -> STM Bool -> TBQueue Double -> IO ()
-mixer inputsSTM existsSTM out = loop
-  where
-    loop = join $ atomically $ do
-      e <- existsSTM
-      if not e then return (return ()) else do
-        writeTBQueue out . sum =<< inputsSTM
-        return loop
+mixer inputsSTM existsSTM out = race_ (atomically $ check . not =<< existsSTM) $
+  forever $ atomically $ writeTBQueue out . sum =<< inputsSTM
 
 newtype DBErr = DBErr String
   deriving (Eq, Read, Show)
