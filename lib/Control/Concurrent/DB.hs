@@ -5,6 +5,8 @@ import Control.Concurrent.STM
 import Control.Exception
 import Control.Monad
 import qualified Data.ByteString.Lazy as BS
+import Data.Function
+import Data.Functor
 import Data.Maybe
 import Data.Wav
 import System.IO
@@ -12,20 +14,36 @@ import System.IO
 data DB = DB [DB] | Sin String Sine (TBQueue Double) | Player String String
   | Mixer String [String] (TBQueue Double)
 
-modifySine :: String -> (Sine -> Sine) -> DB -> DB
-modifySine l f (DB dbs) = DB $ map byLabel dbs
+addDB :: DB -> DB -> DB
+addDB db (DB dbs) = DB $ db:dbs
+addDB _ db = db
+
+lookupLabel :: String -> DB -> Maybe DB
+lookupLabel l = go
   where
-    byLabel (Sin n s t) | n == l = Sin n (f s) t
-    byLabel db = db
-modifySine _ _ db = db
+    go (DB dbs) = listToMaybe $ catMaybes $ map go dbs
+    go db@(Sin n _ _) = guard (n == l) $> db
+    go db@(Player n _) = guard (n == l) $> db
+    go db@(Mixer n _ _) = guard (n == l) $> db
+
+modifyLabel :: String -> (DB -> DB) -> DB -> DB
+modifyLabel l f = go
+  where
+    go (DB dbs) = DB $ map go dbs
+    go db@(Sin n _ _) = applyWhen (n == l) f db
+    go db@(Player n _) = applyWhen (n == l) f db
+    go db@(Mixer n _ _) = applyWhen (n == l) f db
+
+modifySine :: String -> (Sine -> Sine) -> DB -> DB
+modifySine l f = modifyLabel l go
+  where
+    go (Sin n s t) = Sin n (f s) t
+    go db = db
 
 lookupSine :: String -> DB -> Maybe (Sine, TBQueue Double)
-lookupSine l (DB dbs) = listToMaybe [(s,t) | Sin n s t <- dbs, n == l]
-lookupSine _ _ = Nothing
-
-addSine :: String -> Sine -> TBQueue Double -> DB -> DB
-addSine n s t (DB dbs) = DB $ Sin n s t : dbs
-addSine _ _ _ db = db
+lookupSine l db = case lookupLabel l db of
+  Just (Sin _ s t) -> Just (s, t)
+  _ -> Nothing
 
 rmSine :: String -> DB -> DB
 rmSine n (DB dbs) = DB $ filter byLabel dbs
@@ -37,12 +55,8 @@ rmSine _ db = db
 runSine :: TVar DB -> TChan (IO ()) -> String -> Sine -> STM ()
 runSine db jb n s = do
   t <- newTBQueue 4096
-  modifyTVar' db $ addSine n s t
+  modifyTVar' db $ addDB $ Sin n s t
   writeTChan jb $ sine $ lookupSine n <$> readTVar db
-
-addPlayer :: String -> String -> DB -> DB
-addPlayer l s (DB dbs) = DB $ Player l s : dbs
-addPlayer _ _ db = db
 
 existPlayer :: String -> DB -> Bool
 existPlayer l (DB dbs) = any match dbs
@@ -59,17 +73,17 @@ rmPlayer n (DB dbs) = DB $ filter byLabel dbs
 rmPlayer _ db = db
 
 runPlayer :: TVar DB -> TChan (IO ()) -> String -> String -> STM ()
-runPlayer db jb n sn = do
-  sM <- lookupSine sn <$> readTVar db
-  case sM of
+runPlayer db jb n s = do
+  srcM <- lookupLabel s <$> readTVar db
+  let qM = case srcM of
+        Just (Sin _ _ q) -> Just q
+        Just (Mixer _ _ q) -> Just q
+        _ -> Nothing
+  case qM of
     Nothing -> return ()
-    Just (_, q) -> do
-      modifyTVar' db $ addPlayer n sn
+    Just q -> do
+      modifyTVar' db $ addDB $ Player n s
       writeTChan  jb $ player (flushTBQueue q) (existPlayer n <$> readTVar db)
-
-addMixer :: String -> [String] -> TBQueue Double -> DB -> DB
-addMixer n inps out (DB dbs) = DB $ Mixer n inps out : dbs
-addMixer _ _ _ db = db
 
 lookupMixer :: String -> DB -> Maybe ([String], TBQueue Double)
 lookupMixer l (DB dbs) = listToMaybe [(inps,out)|Mixer n inps out <- dbs, n==l]
@@ -88,8 +102,8 @@ rmMixer _ db = db
 runMixer :: TVar DB -> TChan (IO ()) -> String -> [String] -> STM ()
 runMixer db jb n os = do
   q <- newTBQueue 4096
-  modifyTVar' db $ addMixer n os q
-  writeTChan jb $ mixer undefined undefined undefined -- $ lookupSine n <$> readTVar db
+  modifyTVar' db $ addDB $ Mixer n os q
+  writeTChan jb $ mixer undefined undefined undefined
 
 runDB :: IO ()
 runDB = do
