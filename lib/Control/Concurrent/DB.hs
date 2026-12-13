@@ -68,13 +68,6 @@ runOsc db jb n s en = do
   modifyTVar' db $ addDB $ Osc n s en t
   writeTChan jb $ sine db n
 
-existPlay :: String -> DB -> Bool
-existPlay l (DB dbs) = any match dbs
-  where
-    match (Play n _) = n == l
-    match _ = False
-existPlay _ _ = False
-
 rmPlay :: String -> DB -> DB
 rmPlay n (DB dbs) = DB $ filter byLabel dbs
   where
@@ -83,17 +76,9 @@ rmPlay n (DB dbs) = DB $ filter byLabel dbs
 rmPlay _ db = db
 
 runPlay :: TVar DB -> TChan (IO ()) -> String -> String -> STM ()
-runPlay db jb n s = do
-  srcM <- lookupLabel s <$> readTVar db
-  let qM = case srcM of
-        Just (Osc _ _ _ q) -> Just q
-        Just (Mix _ _ q) -> Just q
-        _ -> Nothing
-  case qM of
-    Nothing -> return ()
-    Just q -> do
-      modifyTVar' db $ addDB $ Play n s
-      writeTChan  jb $ player (flushTBQueue q) (existPlay n <$> readTVar db)
+runPlay db jb n i = do
+  modifyTVar' db $ addDB $ Play n i
+  writeTChan  jb $ play db n
 
 rmMix :: String -> DB -> DB
 rmMix l (DB dbs) = DB $ filter byLabel dbs
@@ -106,7 +91,7 @@ runMix :: TVar DB -> TChan (IO ()) -> String -> [String] -> STM ()
 runMix db jb n is = do
   q <- newTBQueue qlen
   modifyTVar' db $ addDB $ Mix n is q
-  writeTChan jb $ mixer db n
+  writeTChan jb $ mix db n
 
 runDB :: IO ()
 runDB = do
@@ -149,7 +134,10 @@ kybd db jb = hSetBuffering stdin LineBuffering >> hSetEcho stdin True >> loop
           ("new":"mix":lbl:inp) -> do
             atomically $ runMix db jb lbl inp
             loop
-          _ -> loop
+          ["new","play",lbl,inp] -> do
+            atomically $ runPlay db jb lbl inp
+            loop
+          _ -> fail $ "unkown cmd: " ++ show l
 
 -- | sine gen with sample rate, amplitude, offset, frequency
 data Osc = Sine Double Double Double Double deriving Eq
@@ -183,22 +171,33 @@ incFreq (Sine sr a o f) = Sine sr a o (f+10)
 decFreq :: Osc -> Osc
 decFreq (Sine sr a o f) = Sine sr a o (f-10)
 
-player :: STM [Double] -> STM Bool -> IO ()
-player samplesSTM existsSTM = race_ (atomically $ check . not =<< existsSTM) $
-  withCreateProcess aplay $ \ihM ohM ehM _ -> case (ihM,ohM,ehM) of
-    (Just ih, Just oh, Just eh) -> race_ (ignore oh) $ race_ (ignore eh) $ do
-      hSetBuffering ih NoBuffering >> hSetBinaryMode ih True
-      forever $ join $ atomically $ samplesSTM >>= \samples -> do
-        check $ not $ null samples
-        return $ either (throwIO . DBErr) (BS.hPutStr ih) $ denorm 16 $ map clip samples
-    _ -> throwIO $ DBErr "player: process misconfigured"
+play :: TVar DB -> String -> IO ()
+play db n = withCreateProcess aplay $ \ihM ohM ehM _ -> case (ihM,ohM,ehM) of
+  (Just ih, Just oh, Just eh) -> race_ (ignore oh) $ race_ (ignore eh) $
+    hSetBuffering ih NoBuffering >> hSetBinaryMode ih True >> loop ih
+  _ -> throwIO $ DBErr "play: process misconfigured"
   where
-    ignore h = forever $ void $ BSS.hGetSome h 4096
+    loop ih = join $ atomically $ readTVar db >>= \d -> case lookupLabel n d of
+      Just (Play _ i) -> do
+        q <- case lookupLabel i d of
+          Just (Osc _ _ _ q) -> return q
+          Just (Mix _ _ q) -> return q
+          Just _ -> throwSTM $ DBErr $ "play: input not supported: " ++ i
+          Nothing -> retry
+        samples <- flushTBQueue q
+        check $ not $ null samples
+        return $ do
+          either (throwIO . DBErr) (BS.hPutStr ih) $ denorm 16 $ map clip samples
+          loop ih
+      _ -> return $ return ()
 
 aplay :: CreateProcess
 aplay = (proc "aplay" args){std_in=CreatePipe,std_out=CreatePipe,std_err=CreatePipe}
   where
     args = ["-t", "raw", "-f", "S16_LE", "-r", "44100", "-c", "1"]
+
+ignore :: Handle -> IO a
+ignore h = forever $ void $ BSS.hGetSome h 4096
 
 clip :: Double -> Double
 clip d
@@ -206,8 +205,8 @@ clip d
   | d < -1 = -1
   | otherwise = d
 
-mixer :: TVar DB -> String -> IO ()
-mixer db n = loop
+mix :: TVar DB -> String -> IO ()
+mix db n = loop
   where
     loop = join $ atomically $ readTVar db >>= \d -> case lookupLabel n d of
       Just (Mix _ is q) -> do

@@ -1,4 +1,4 @@
-# digiboss
+# Digi₿0$$
 realtime synth
 
 dev
