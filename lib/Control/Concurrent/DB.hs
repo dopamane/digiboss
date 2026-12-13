@@ -10,6 +10,7 @@ import Data.Wav
 import System.IO
 
 data DB = DB [DB] | Sin String Sine (TBQueue Double) | Player String String
+  | Mixer String [String] (TBQueue Double)
 
 modifySine :: String -> (Sine -> Sine) -> DB -> DB
 modifySine l f (DB dbs) = DB $ map byLabel dbs
@@ -65,6 +66,24 @@ runPlayer db jb n sn = do
     Just (_, q) -> do
       modifyTVar' db $ addPlayer n sn
       writeTChan  jb $ player (flushTBQueue q) (existPlayer n <$> readTVar db)
+
+addMixer :: String -> [String] -> TBQueue Double -> DB -> DB
+addMixer n inps out (DB dbs) = DB $ Mixer n inps out : dbs
+addMixer _ _ _ db = db
+
+lookupMixer :: String -> DB -> Maybe ([String], TBQueue Double)
+lookupMixer l (DB dbs) = listToMaybe [(inps,out)|Mixer n inps out <- dbs, n==l]
+lookupMixer _ _ = Nothing
+
+existMixer :: String -> DB -> Bool
+existMixer l = isJust . lookupMixer l
+
+rmMixer :: String -> DB -> DB
+rmMixer l (DB dbs) = DB $ filter byLabel dbs
+  where
+    byLabel (Mixer n _ _) = n /= l
+    byLabel _ = True
+rmMixer _ db = db
 
 runDB :: IO ()
 runDB = do
