@@ -4,16 +4,20 @@ import Control.Concurrent.Async
 import Control.Concurrent.STM
 import Control.Exception
 import Control.Monad
+import qualified Data.ByteString as BSS
 import qualified Data.ByteString.Lazy as BS
 import Data.Function
 import Data.Functor
 import Data.Maybe
+import Data.Version
 import Data.Wav
+import Paths_digiboss
 import System.IO
 import System.Process
 
 data DB = DB [DB] | Sin String Sine (TBQueue Double) | Player String String
   | Mixer String [String] (TBQueue Double)
+  deriving Eq
 
 addDB :: DB -> DB -> DB
 addDB db (DB dbs) = DB $ db:dbs
@@ -116,7 +120,8 @@ runDB :: IO ()
 runDB = do
   db <- newTVarIO $ DB []
   jb <- newTChanIO
-  race_ (kybd db jb) $ replicateConcurrently_ 64 $ forever $ join $ atomically $ readTChan jb
+  race_ (ui db) $ race_ (kybd db jb) $
+    replicateConcurrently_ 64 $ forever $ join $ atomically $ readTChan jb
 
 kybd :: TVar DB -> TChan (IO ()) -> IO ()
 kybd db jb = hSetBuffering stdin NoBuffering >> hSetEcho stdin False >> loop
@@ -138,7 +143,7 @@ kybd db jb = hSetBuffering stdin NoBuffering >> hSetEcho stdin False >> loop
         _   -> loop
 
 -- | sine gen with sample rate, amplitude, offset, frequency
-data Sine = Sine Double Double Double Double
+data Sine = Sine Double Double Double Double deriving Eq
 
 sine :: STM (Maybe (Sine, TBQueue Double)) -> IO ()
 sine sineSTM = do
@@ -170,11 +175,17 @@ decFreq (Sine sr a o f) = Sine sr a o (f-10)
 
 player :: STM [Double] -> STM Bool -> IO ()
 player samplesSTM existsSTM = race_ (atomically $ check . not =<< existsSTM) $
-  withCreateProcess (proc "aplay" args){std_in=CreatePipe} $ \ihM _ _ _ -> case ihM of
-    Nothing -> fail "player: no stdin"
-    Just ih -> do
+  withCreateProcess aplay $ \ihM ohM ehM _ -> case (ihM,ohM,ehM) of
+    (Just ih, Just oh, Just eh) -> race_ (ignore oh) $ race_ (ignore eh) $ do
       hSetBuffering ih NoBuffering >> hSetBinaryMode ih True
-      forever $ either fail (BS.hPutStr ih) . denorm 16 . map clip =<< atomically samplesSTM
+      forever $ atomically samplesSTM >>= \samples ->
+        either (throwIO . DBErr) (BS.hPutStr ih) $ denorm 16 $ map clip samples
+    _ -> throwIO $ DBErr "player: process misconfigured"
+  where
+    ignore h = forever $ void $ BSS.hGetSome h 4096
+
+aplay :: CreateProcess
+aplay = (proc "aplay" args){std_in=CreatePipe,std_out=CreatePipe,std_err=CreatePipe}
   where
     args = ["-t", "raw", "-f", "S16_LE", "-r", "44100", "-c", "1"]
 
@@ -192,6 +203,28 @@ qlen :: Num a => a
 qlen = 4096
 
 newtype DBErr = DBErr String
-  deriving (Eq, Read, Show)
-
+  deriving Eq
+instance Show DBErr where
+  show (DBErr s) = "digiboss: " ++ s
 instance Exception DBErr
+
+renderDB :: DB -> String
+renderDB (DB dbs) = unlines $ map renderDB dbs
+renderDB (Sin n _ _) = "sine " ++ n
+renderDB (Player n src) = unwords ["player",n,"src="++src]
+renderDB (Mixer n is _) = unwords ["mixer",n,unwords["src="++i|i <- is]]
+
+ui :: TVar DB -> IO ()
+ui db = do
+  hSetBuffering stdout NoBuffering
+  loop =<< readTVarIO db
+  where
+    loop d = do
+      putStr clearScreen >> putStr (display d)
+      join $ atomically $ readTVar db >>= \d' -> check (d /= d') $> loop d'
+
+display :: DB -> String
+display d = unlines ["Digi₿0$$ v" ++ showVersion version, renderDB d]
+
+clearScreen :: String
+clearScreen = "\x1b[2J\x1b[H"
