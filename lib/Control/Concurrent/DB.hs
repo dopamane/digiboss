@@ -10,6 +10,7 @@ import Data.Functor
 import Data.Maybe
 import Data.Wav
 import System.IO
+import System.Process
 
 data DB = DB [DB] | Sin String Sine (TBQueue Double) | Player String String
   | Mixer String [String] (TBQueue Double)
@@ -21,7 +22,7 @@ addDB _ db = db
 lookupLabel :: String -> DB -> Maybe DB
 lookupLabel l = go
   where
-    go (DB dbs) = listToMaybe $ catMaybes $ map go dbs
+    go (DB dbs) = listToMaybe $ mapMaybe go dbs
     go db@(Sin n _ _) = guard (n == l) $> db
     go db@(Player n _) = guard (n == l) $> db
     go db@(Mixer n _ _) = guard (n == l) $> db
@@ -54,7 +55,7 @@ rmSine _ db = db
 
 runSine :: TVar DB -> TChan (IO ()) -> String -> Sine -> STM ()
 runSine db jb n s = do
-  t <- newTBQueue 4096
+  t <- newTBQueue qlen
   modifyTVar' db $ addDB $ Sin n s t
   writeTChan jb $ sine $ lookupSine n <$> readTVar db
 
@@ -101,7 +102,7 @@ rmMixer _ db = db
 
 runMixer :: TVar DB -> TChan (IO ()) -> String -> [String] -> STM ()
 runMixer db jb n is = do
-  q <- newTBQueue 4096
+  q <- newTBQueue qlen
   modifyTVar' db $ addDB $ Mixer n is q
   let inputs = forM is $ \inp -> do
         iM <- lookupLabel inp <$> readTVar db
@@ -168,17 +169,21 @@ decFreq :: Sine -> Sine
 decFreq (Sine sr a o f) = Sine sr a o (f-10)
 
 player :: STM [Double] -> STM Bool -> IO ()
-player samplesSTM existsSTM = hSetBuffering stdout NoBuffering >> loop
+player samplesSTM existsSTM = race_ (atomically $ check . not =<< existsSTM) $
+  withCreateProcess (proc "aplay" args){std_in=CreatePipe} $ \ihM _ _ _ -> case ihM of
+    Nothing -> fail "player: no stdin"
+    Just ih -> do
+      hSetBuffering ih NoBuffering >> hSetBinaryMode ih True
+      forever $ either fail (BS.hPutStr ih) . denorm 16 =<< atomically samplesSTM
   where
-    loop = join $ atomically $ do
-      e <- existsSTM
-      if not e then return (return ()) else do
-        samples <- samplesSTM
-        return $ either fail BS.putStr (denorm 16 samples) >> loop
+    args = ["-t", "raw", "-f", "S16_LE", "-r", "44100", "-c", "1"]
 
 mixer :: STM [Double] -> STM Bool -> TBQueue Double -> IO ()
 mixer inputsSTM existsSTM out = race_ (atomically $ check . not =<< existsSTM) $
   forever $ atomically $ writeTBQueue out . sum =<< inputsSTM
+
+qlen :: Num a => a
+qlen = 4096
 
 newtype DBErr = DBErr String
   deriving (Eq, Read, Show)

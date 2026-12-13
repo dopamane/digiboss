@@ -22,6 +22,7 @@ library
     async,
     base < 5,
     bytestring,
+    process,
     stm,
     wav
 
