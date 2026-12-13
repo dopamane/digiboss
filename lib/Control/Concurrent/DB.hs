@@ -66,7 +66,7 @@ runOsc :: TVar DB -> TChan (IO ()) -> String -> Osc -> Bool -> STM ()
 runOsc db jb n s en = do
   t <- newTBQueue qlen
   modifyTVar' db $ addDB $ Osc n s en t
-  writeTChan jb $ sine db n
+  writeTChan jb $ osc db n
 
 rmPlay :: String -> DB -> DB
 rmPlay n (DB dbs) = DB $ filter byLabel dbs
@@ -137,13 +137,13 @@ kybd db jb = hSetBuffering stdin LineBuffering >> hSetEcho stdin True >> loop
           ["new","play",lbl,inp] -> do
             atomically $ runPlay db jb lbl inp
             loop
-          _ -> fail $ "unkown cmd: " ++ show l
+          _ -> fail $ "unknown cmd: " ++ show l
 
 -- | sine gen with sample rate, amplitude, offset, frequency
 data Osc = Sine Double Double Double Double deriving Eq
 
-sine :: TVar DB -> String -> IO ()
-sine db n = join $ atomically $ do
+osc :: TVar DB -> String -> IO ()
+osc db n = join $ atomically $ do
   d <- readTVar db
   return $ case lookupLabel n d of
     Just (Osc _ (Sine _ _ o _) _ _) -> go o
@@ -215,9 +215,21 @@ mix db n = loop
           Just (Mix _ _ iq) -> tryReadTBQueue iq
           _ -> throwSTM $ DBErr $ "mix: input does not exist for label " ++ l
         let vs = catMaybes inMs
-        when (null vs) retry
-        writeTBQueue q $ sum vs
-        return loop
+        if null vs then retry else return $ do
+          atomically $ writeTBQueue q $ sum vs
+          loop
+      _ -> return $ return ()
+
+split :: TVar DB -> String -> IO ()
+split db n = loop
+  where
+    loop = join $ atomically $ readTVar db >>= \d -> case lookupLabel n d of
+      Just (Split _ i qs) -> do
+        inp <- case lookupLabel i d of
+          Just (Osc _ _ _ iq) -> readTBQueue iq
+          Just (Mix _ _ iq) -> readTBQueue iq
+          _ -> undefined
+        return $ mapConcurrently_ (atomically . flip writeTBQueue inp) qs >> loop
       _ -> return $ return ()
 
 qlen :: Num a => a
