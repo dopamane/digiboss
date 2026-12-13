@@ -55,11 +55,6 @@ modifySine l f = modifyLabel l go
     go (Osc n s e t) = Osc n (f s) e t
     go db = db
 
-lookupSine :: String -> DB -> Maybe (Osc, TBQueue Double)
-lookupSine l db = case lookupLabel l db of
-  Just (Osc _ s _ t) -> Just (s, t)
-  _ -> Nothing
-
 rmSine :: String -> DB -> DB
 rmSine n (DB dbs) = DB $ filter byLabel dbs
   where
@@ -67,11 +62,11 @@ rmSine n (DB dbs) = DB $ filter byLabel dbs
     byLabel _ = True
 rmSine _ db = db
 
-runSine :: TVar DB -> TChan (IO ()) -> String -> Osc -> STM ()
-runSine db jb n s = do
+runSine :: TVar DB -> TChan (IO ()) -> String -> Osc -> Bool -> STM ()
+runSine db jb n s en = do
   t <- newTBQueue qlen
-  modifyTVar' db $ addDB $ Osc n s True t
-  writeTChan jb $ sine $ lookupSine n <$> readTVar db
+  modifyTVar' db $ addDB $ Osc n s en t
+  writeTChan jb $ sine db n
 
 existPlay :: String -> DB -> Bool
 existPlay l (DB dbs) = any match dbs
@@ -140,7 +135,7 @@ kybd db jb = hSetBuffering stdin LineBuffering >> hSetEcho stdin True >> loop
       l <- getLine
       case l of
         "q" -> return ()
-        "w" -> atomically (runSine db jb "sine1" $ Sine 44100 0.5 0 440) >> loop
+        "w" -> atomically (runSine db jb "sine1" (Sine 44100 0.5 0 440) True) >> loop
         "e" -> atomically (modifyTVar' db $ rmSine "sine1") >> loop
         "r" -> atomically (runPlay db jb "play1" "mix1") >> loop
         "t" -> atomically (modifyTVar' db $ rmPlay "play1") >> loop
@@ -153,29 +148,35 @@ kybd db jb = hSetBuffering stdin LineBuffering >> hSetEcho stdin True >> loop
         _   -> case words l of
           ["tone", hz] -> do
             atomically $ do
-              runSine db jb "sine1" $ Sine 44100 0.5 0 $ read hz
+              runSine db jb "sine1" (Sine 44100 0.5 0 $ read hz) True
               runPlay db jb "play1" "sine1"
+            loop
+          ["osc", "tog", lbl] -> do
+            atomically $ modifyTVar' db $ modifyLabel lbl $ \d -> case d of
+              Osc n s en q -> Osc n s (not en) q
+              _ -> d
             loop
           _ -> loop
 
 -- | sine gen with sample rate, amplitude, offset, frequency
 data Osc = Sine Double Double Double Double deriving Eq
 
-sine :: STM (Maybe (Osc, TBQueue Double)) -> IO ()
-sine sineSTM = do
-  sM <- atomically sineSTM
-  case sM of
-    Nothing -> return ()
-    Just (Sine _ _ o _, _) -> go o
+sine :: TVar DB -> String -> IO ()
+sine db n = join $ atomically $ do
+  d <- readTVar db
+  return $ case lookupLabel n d of
+    Just (Osc _ (Sine _ _ o _) _ _) -> go o
+    _ -> return ()
   where
     go phi = join $ atomically $ do
-      sM <- sineSTM
-      case sM of
-        Nothing -> return $ return ()
-        Just (Sine sr a _ f, q) -> do
+      d <- readTVar db
+      case lookupLabel n d of
+        Just (Osc _ (Sine sr a _ f) en q) -> do
+          check en
           writeTBQueue q $ a*sin(2*pi*phi)
           let phi' = phi + f / sr
           return $ go $ if phi' >= 1 then phi' - 1 else phi'
+        _ -> return $ return ()
 
 incAmp :: Osc -> Osc
 incAmp (Sine sr a o f) = Sine sr (a+0.1) o f
