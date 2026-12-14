@@ -108,6 +108,7 @@ kybd db jb = hSetBuffering stdin LineBuffering >> hSetEcho stdin True >> loop
       ("mix":lbl:inp) -> atomically (runMix db jb lbl inp) >> loop
       ["play",lbl,inp] -> atomically (runPlay db jb lbl inp) >> loop
       ["split",lbl,inp,out] -> atomically (runSplit db jb lbl inp $ read out) >> loop
+      ["amp",lbl,i,a] -> atomically (runAmp db jb lbl i $ read a) >> loop
       _ -> loop
 
 -- | sine gen with sample rate, amplitude, offset, frequency
@@ -165,7 +166,8 @@ play db n = withCreateProcess aplay $ \ihM ohM ehM _ -> case (ihM,ohM,ehM) of
         samples <- case lookupLabel i d of
           Just (Osc _ _ _ q) -> readTBQueue q
           Just (Mix _ _ q) -> readTBQueue q
-          Just (Split _ _ iqs) -> let (_,sfx) = splitLabel i in readTBQueue $ iqs !! read sfx
+          Just (Split _ _ qs) -> readTBQueue $ qs !! read (snd $ splitLabel i)
+          Just (Amp _ _ _ q) -> readTBQueue q
           Just _ -> throwSTM $ DBErr $ n ++ ": input not supported: " ++ i
           Nothing -> retry
         return $ do
@@ -201,7 +203,8 @@ mix db n = loop
         ins <- forM is $ \l -> case lookupLabel l d of
           Just (Osc _ _ _ iq) -> readTBQueue iq
           Just (Mix _ _ iq) -> readTBQueue iq
-          Just (Split _ _ iqs) -> let (_,sfx) = splitLabel l in readTBQueue $ iqs !! read sfx
+          Just (Split _ _ iqs) -> readTBQueue $ iqs !! read (snd $ splitLabel l)
+          Just (Amp _ _ _ iq) -> readTBQueue iq
           Just _ -> throwSTM $ DBErr $ n ++ ": input not supported: " ++ l
           Nothing -> retry
         writeTBQueue q $ map sum $ transpose ins
@@ -222,10 +225,31 @@ split db n = loop
         inp <- case lookupLabel i d of
           Just (Osc _ _ _ iq) -> readTBQueue iq
           Just (Mix _ _ iq) -> readTBQueue iq
-          Just (Split _ _ iqs) -> let (_,sfx) = splitLabel i in readTBQueue $ iqs !! read sfx
+          Just (Split _ _ iqs) -> readTBQueue $ iqs !! read (snd $ splitLabel i)
+          Just (Amp _ _ _ iq) -> readTBQueue iq
           Just _ -> throwSTM $ DBErr $ n ++ ": input not supported: " ++ show i
           Nothing -> retry
         mapM_ (`writeTBQueue` inp) qs $> loop
+      _ -> return $ return ()
+
+runAmp :: TVar DB -> TChan (IO ()) -> String -> String -> Double -> STM ()
+runAmp db jb n i a = newTBQueue qlen >>= \q -> do
+  modifyTVar' db $ addDB $ Amp n i a q
+  writeTChan jb $ amp db n
+
+amp :: TVar DB -> String -> IO ()
+amp db n = loop
+  where
+    loop = join $ atomically $ readTVar db >>= \d -> case lookupLabel n d of
+      Just (Amp _ i a q) -> do
+        samples <- case lookupLabel i d of
+          Just (Osc _ _ _ iq) -> readTBQueue iq
+          Just (Mix _ _ iq) -> readTBQueue iq
+          Just (Split _ _ iqs) -> readTBQueue $ iqs !! read (snd $ splitLabel i)
+          Just (Amp _ _ _ iq) -> readTBQueue iq
+          _ -> return $ replicate chunkSize 0
+        writeTBQueue q $ map (a*) samples
+        return loop
       _ -> return $ return ()
 
 qlen :: Num a => a
