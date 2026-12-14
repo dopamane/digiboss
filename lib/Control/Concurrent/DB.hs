@@ -8,6 +8,7 @@ import qualified Data.ByteString as BSS
 import qualified Data.ByteString.Lazy as BS
 import Data.Function
 import Data.Functor
+import Data.List
 import Data.Maybe
 import Data.Version
 import Data.Wav
@@ -15,10 +16,10 @@ import Paths_digiboss
 import System.IO
 import System.Process
 
-data DB = DB [DB] | Osc String Osc Bool (TBQueue Double) | Play String String
-  | Mix String [String] (TBQueue Double) | Split String String [TBQueue Double]
-  | Delay String String Double (TBQueue Double) | Amp String String Double (TBQueue Double)
-  | Wave FilePath (TBQueue Double)
+data DB = DB [DB] | Osc String Osc Bool (TBQueue [Double]) | Play String String
+  | Mix String [String] (TBQueue [Double]) | Split String String [TBQueue [Double]]
+  | Delay String String Double (TBQueue [Double]) | Amp String String Double (TBQueue [Double])
+  | Wave FilePath (TBQueue [Double])
   deriving Eq
 
 addDB :: DB -> DB -> DB
@@ -143,18 +144,21 @@ kybd db jb = hSetBuffering stdin LineBuffering >> hSetEcho stdin True >> loop
 data Osc = Sine Double Double Double Double deriving Eq
 
 osc :: TVar DB -> String -> IO ()
-osc db n = join $ atomically $ do
-  d <- readTVar db
-  return $ case lookupLabel n d of
-    Just (Osc _ (Sine _ _ o _) _ _) -> go o
-    _ -> return ()
+osc db n = readTVarIO db >>= \d -> case lookupLabel n d of
+  Just (Osc _ (Sine _ _ o _) _ _) -> go o
+  _ -> return ()
   where
-    go phi = atomically (readTVar db) >>= \d -> case lookupLabel n d of
-      Just (Osc _ (Sine sr a _ f) en q) -> do
-        atomically $ writeTBQueue q $ if en then a*sin(2*pi*phi) else 0
-        let phi' = phi + f / sr
-        go $ if phi' >= 1 then phi' - 1 else phi'
-      _ -> return ()
+    go phi = join $ atomically $ readTVar db >>= \d -> case lookupLabel n d of
+      Just (Osc _ (Sine sr a _ f) _ q) -> do
+        let (phi', samples) = mapAccumL (step sr a f) phi [0..chunkSize - 1]
+        writeTBQueue q samples $> go phi'
+      _ -> return $ return ()
+      where
+        step sr a f p _ = let p' = p + f / sr
+          in (if p' >= 1 then p'-1 else p', a*sin(2*pi*p))
+
+chunkSize :: Int
+chunkSize = 64
 
 incAmp :: Osc -> Osc
 incAmp (Sine sr a o f) = Sine sr (a+0.1) o f
@@ -181,8 +185,7 @@ play db n = withCreateProcess aplay $ \ihM ohM ehM _ -> case (ihM,ohM,ehM) of
           Just (Mix _ _ q) -> return q
           Just _ -> throwSTM $ DBErr $ "play: input not supported: " ++ i
           Nothing -> retry
-        samples <- flushTBQueue q
-        check $ not $ null samples
+        samples <- readTBQueue q
         return $ do
           either (throwIO . DBErr) (BS.hPutStr ih) $ denorm 16 $ map clip samples
           loop ih
@@ -207,14 +210,12 @@ mix db n = loop
   where
     loop = join $ atomically $ readTVar db >>= \d -> case lookupLabel n d of
       Just (Mix _ is q) -> do
-        inMs <- forM is $ \l -> case lookupLabel l d of
-          Just (Osc _ _ _ iq) -> tryReadTBQueue iq
-          Just (Mix _ _ iq) -> tryReadTBQueue iq
+        ins <- forM is $ \l -> case lookupLabel l d of
+          Just (Osc _ _ _ iq) -> readTBQueue iq
+          Just (Mix _ _ iq) -> readTBQueue iq
           _ -> throwSTM $ DBErr $ "mix: input does not exist for label " ++ l
-        let vs = catMaybes inMs
-        if null vs then retry else return $ do
-          atomically $ writeTBQueue q $ sum vs
-          loop
+        writeTBQueue q $ map sum $ transpose ins
+        return loop
       _ -> return $ return ()
 
 split :: TVar DB -> String -> IO ()
@@ -230,7 +231,7 @@ split db n = loop
       _ -> return $ return ()
 
 qlen :: Num a => a
-qlen = 4096
+qlen = 64
 
 newtype DBErr = DBErr String
   deriving Eq
@@ -259,7 +260,7 @@ ui db = do
       join $ atomically $ readTVar db >>= \d' -> check (d /= d') $> loop d'
 
 display :: DB -> String
-display d = unlines ["Digi₿0$$ v" ++ showVersion version, renderDB d] ++ "> "
+display d = unlines ["Digi₿0$$ v" ++ showVersion version, renderDB d] ++ "D₿> "
 
 clearScreen :: String
 clearScreen = "\x1b[2J\x1b[H"
