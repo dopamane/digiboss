@@ -111,39 +111,27 @@ kybd db jb = hSetBuffering stdin LineBuffering >> hSetEcho stdin True >> loop
   where
     loop = do
       l <- getLine
-      case l of
-        "q" -> return ()
-        "w" -> atomically (runOsc db jb "sine1" (Sine 44100 0.5 0 440) True) >> loop
-        "e" -> atomically (modifyTVar' db $ rmSine "sine1") >> loop
-        "r" -> atomically (runPlay db jb "play1" "mix1") >> loop
-        "t" -> atomically (modifyTVar' db $ rmPlay "play1") >> loop
-        "y" -> atomically (runMix db jb "mix1" ["sine1"]) >> loop
-        "u" -> atomically (modifyTVar' db $ rmMix "mixer1") >> loop
-        "a" -> atomically (modifyTVar' db $ modifySine "sine1" incAmp) >> loop
-        "s" -> atomically (modifyTVar' db $ modifySine "sine1" decAmp) >> loop
-        "d" -> atomically (modifyTVar' db $ modifySine "sine1" incFreq) >> loop
-        "f" -> atomically (modifyTVar' db $ modifySine "sine1" decFreq) >> loop
-        _   -> case words l of
-          ["tone", hz] -> do
-            atomically $ do
-              runOsc db jb "sine1" (Sine 44100 0.5 0 $ read hz) True
-              runPlay db jb "play1" "sine1"
-            loop
-          ["osc", "tog", lbl] -> do
-            atomically $ modifyTVar' db $ modifyLabel lbl $ \d -> case d of
-              Osc n s en q -> Osc n s (not en) q
-              _ -> d
-            loop
-          ["new","osc","sin",lbl] -> do
-            atomically $ runOsc db jb lbl (Sine 44100 0.5 0 440) False
-            loop
-          ("new":"mix":lbl:inp) -> do
-            atomically $ runMix db jb lbl inp
-            loop
-          ["new","play",lbl,inp] -> do
-            atomically $ runPlay db jb lbl inp
-            loop
-          _ -> fail $ "unknown cmd: " ++ show l
+      case words l of
+        ["quit"] -> return ()
+        ["tone", hz] -> join $ atomically $ do
+          runOsc db jb "sine1" (Sine 44100 0.5 0 $ read hz) True
+          runPlay db jb "play1" "sine1"
+          return loop
+        ["osc", "tog", lbl] -> do
+          atomically $ modifyTVar' db $ modifyLabel lbl $ \d -> case d of
+            Osc n s en q -> Osc n s (not en) q
+            _ -> d
+          loop
+        ["osc","sine",lbl] ->
+          atomically (runOsc db jb lbl (Sine 44100 0.5 0 440) False) >> loop
+        ("mix":lbl:inp) -> atomically (runMix db jb lbl inp) >> loop
+        ["play",lbl,inp] -> atomically (runPlay db jb lbl inp) >> loop
+        ["split",lbl,inp,out] -> join $ atomically $ do
+          qs <- replicateM (read out) $ newTBQueue qlen
+          modifyTVar' db $ addDB $ Split lbl inp qs
+          writeTChan  jb $ split db lbl
+          return loop
+        _ -> loop -- fail $ "unknown cmd: " ++ show l
 
 -- | sine gen with sample rate, amplitude, offset, frequency
 data Osc = Sine Double Double Double Double deriving Eq
@@ -154,7 +142,8 @@ osc db n = readTVarIO db >>= \d -> case lookupLabel n d of
   _ -> return ()
   where
     go phi = join $ atomically $ readTVar db >>= \d -> case lookupLabel n d of
-      Just (Osc _ (Sine sr a _ f) _ q) -> do
+      Just (Osc _ (Sine sr a _ f) en q) -> do
+        unless en retry
         let (phi', samples) = mapAccumL (step sr a f) phi [0..chunkSize - 1]
         writeTBQueue q samples $> go phi'
       _ -> return $ return ()
@@ -269,7 +258,7 @@ ui db = do
       join $ atomically $ readTVar db >>= \d' -> check (d /= d') $> loop d'
 
 display :: DB -> String
-display d = unlines ["Digi₿0$$ v" ++ showVersion version, renderDB d] ++ "D₿> "
+display d = unlines ["Digi₿0$$ v" ++ showVersion version, renderDB d] ++ "₿> "
 
 clearScreen :: String
 clearScreen = "\x1b[2J\x1b[H"
