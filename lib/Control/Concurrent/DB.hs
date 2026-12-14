@@ -64,6 +64,11 @@ kybd db jb = hSetBuffering stdin LineBuffering >> hSetEcho stdin True >> loop
         runAmp db jb "a1" "s1" 0.60
         runPlay db jb "p1" "a1"
         return loop
+      ["buzz", hz] -> join $ atomically $ do
+        runOsc db jb "b1" (Saw 44100 $ read hz) True
+        runAmp db jb "a1" "b1" 0.60
+        runPlay db jb "p1" "a1"
+        return loop
       ["set",lbl,val] -> join $ atomically $ do
         modifyTVar' db $ modifyDB lbl $ \d -> case d of
           Osc n (Sine sr a o _) en q -> Osc n (Sine sr a o $ read val) en q
@@ -76,6 +81,7 @@ kybd db jb = hSetBuffering stdin LineBuffering >> hSetEcho stdin True >> loop
           _ -> d
         loop
       ["sine",lbl] -> atomically (runOsc db jb lbl (Sine 44100 1 0 440) False) >> loop
+      ["saw",lbl] -> atomically (runOsc db jb lbl (Saw 44100 440) False) >> loop
       ("mix":lbl:inp) -> atomically (runMix db jb lbl inp) >> loop
       ["play",lbl,inp] -> atomically (runPlay db jb lbl inp) >> loop
       ["split",lbl,inp,out] -> atomically (runSplit db jb lbl inp $ read out) >> loop
@@ -86,7 +92,7 @@ data Osc
   = -- | sample rate, amplitude, offset, frequency
     Sine Double Double Double Double
   | -- | frequency
-    Saw Double
+    Saw Double Double
   deriving Eq
 
 runOsc :: TVar [DB] -> TChan (IO ()) -> String -> Osc -> Bool -> STM ()
@@ -98,17 +104,25 @@ runOsc db jb n s en = do
 osc :: TVar [DB] -> String -> IO ()
 osc db n = readTVarIO db >>= \d -> case lookupDB n d of
   Just (Osc _ (Sine _ _ o _) _ _) -> go o
+  Just (Osc _ (Saw _ _) _ _) -> go 0
   _ -> return ()
   where
     go phi = join $ atomically $ readTVar db >>= \d -> case lookupDB n d of
-      Just (Osc _ (Sine sr a _ f) en q)
-        | en -> let (phi', samples) = mapAccumL (step sr a f) phi [0..chunkSize - 1]
-          in writeTBQueue q samples $> go phi'
+      Just (Osc _ s en q)
+        | en -> case s of
+          Sine sr a _ f -> let (phi', samples) = phaseAccum sr f phi $ \p -> a*sin(2*pi*p)
+            in writeTBQueue q samples $> go phi'
+          Saw sr f -> let (phi', samples) = phaseAccum sr f phi $ \p -> 2*p-1
+            in writeTBQueue q samples $> go phi'
         | otherwise -> writeTBQueue q (replicate chunkSize 0) $> go phi
       _ -> return $ return ()
+
+phaseAccum :: Double -> Double -> Double -> (Double -> Double) -> (Double, [Double])
+phaseAccum sr f phi g = mapAccumL step phi [0..chunkSize - 1]
+  where
+    step p _ = (if p' >= 1 then p'-1 else p', g p)
       where
-        step sr a f p _ = let p' = p + f / sr
-          in (if p' >= 1 then p'-1 else p', a*sin(2*pi*p))
+        p' = p + f / sr
 
 chunkSize :: Int
 chunkSize = 64
@@ -206,7 +220,7 @@ renderDB :: DB -> String
 renderDB (Osc n s en _) = unwords["osc",n
   , case s of
       Sine sr a o f -> unwords["sine",show sr++"/s",show a++"x",show o++"r",show f++"hz"]
-      Saw f -> unwords["saw",show f++"hz"]
+      Saw sr f -> unwords["saw",show sr++"/s",show f++"hz"]
   , if en then "on" else "off"]
 renderDB (Play n src) = unwords ["play",n,"in="++src]
 renderDB (Mix n is _) = unwords ["mix",n,unwords["in="++i|i <- is]]
