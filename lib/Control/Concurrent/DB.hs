@@ -9,81 +9,52 @@ import qualified Data.ByteString.Lazy as BS
 import Data.Function
 import Data.Functor
 import Data.List
-import Data.Maybe
 import Data.Version
 import Data.Wav
 import Paths_digiboss
 import System.IO
 import System.Process
 
-data DB = DB [DB] | Osc String Osc Bool (TBQueue [Double]) | Play String String
+data DB = Osc String Osc Bool (TBQueue [Double]) | Play String String
   | Mix String [String] (TBQueue [Double]) | Split String String [TBQueue [Double]]
   | Delay String String Double (TBQueue [Double]) | Amp String String Double (TBQueue [Double])
   | Wave FilePath (TBQueue [Double])
   deriving Eq
 
-addDB :: DB -> DB -> DB
-addDB db (DB dbs) = DB $ db:dbs
-addDB _ db = db
+readLabel :: DB -> String
+readLabel db = case db of
+  Osc n _ _ _ -> n
+  Play n _ -> n
+  Mix n _ _ -> n
+  Split n _ _ -> n
+  Delay n _ _ _ -> n
+  Amp n _ _ _ -> n
+  Wave n _ -> n
 
 splitLabel :: String -> (String,String)
-splitLabel l = let (pfx,sfx) = span (/= '-') l in (pfx, drop 1 sfx)
+splitLabel = fmap (drop 1) . span (/= '-')
 
-lookupLabel :: String -> DB -> Maybe DB
-lookupLabel lFull = go
+lookupDB :: String -> [DB] -> Maybe DB
+lookupDB lFull = find $ (l==).readLabel
   where
     (l,_) = splitLabel lFull
-    go (DB dbs) = listToMaybe $ mapMaybe go dbs
-    go db@(Osc n _ _ _) = guard (n == l) $> db
-    go db@(Play n _) = guard (n == l) $> db
-    go db@(Mix n _ _) = guard (n == l) $> db
-    go db@(Split n _ _) = guard (n == l) $> db
-    go db@(Delay n _ _ _) = guard (n == l) $> db
-    go db@(Amp n _ _ _) = guard (n == l) $> db
-    go db@(Wave n _) = guard (n == l) $> db
 
-modifyLabel :: String -> (DB -> DB) -> DB -> DB
-modifyLabel lFull f = go
+modifyDB :: String -> (DB -> DB) -> [DB] -> [DB]
+modifyDB lFull f = map $ \d -> applyWhen (readLabel d == l) f d
   where
     (l,_) = splitLabel lFull
-    go (DB dbs) = DB $ map go dbs
-    go db@(Osc n _ _ _) = applyWhen (n == l) f db
-    go db@(Play n _) = applyWhen (n == l) f db
-    go db@(Mix n _ _) = applyWhen (n == l) f db
-    go db@(Split n _ _) = applyWhen (n == l) f db
-    go db@(Delay n _ _ _) = applyWhen (n == l) f db
-    go db@(Amp n _ _ _) = applyWhen (n == l) f db
-    go db@(Wave n _) = applyWhen (n == l) f db
 
-rmSine :: String -> DB -> DB
-rmSine n (DB dbs) = DB $ filter byLabel dbs
-  where
-    byLabel (Osc l _ _ _) = n /= l
-    byLabel _ = True
-rmSine _ db = db
-
-rmPlay :: String -> DB -> DB
-rmPlay n (DB dbs) = DB $ filter byLabel dbs
-  where
-    byLabel (Play l _) = n /= l
-    byLabel _ = True
-rmPlay _ db = db
-
-rmMix :: String -> DB -> DB
-rmMix l (DB dbs) = DB $ filter byLabel dbs
-  where
-    byLabel (Mix n _ _) = n /= l
-    byLabel _ = True
-rmMix _ db = db
+rmDB :: String -> [DB] -> [DB]
+rmDB n = filter $ \d -> readLabel d /= n
 
 runDB :: IO ()
 runDB = do
-  db <- newTVarIO $ DB []
+  db <- newTVarIO []
   jb <- newTChanIO
   race_ (ui db) $ race_ (kybd db jb) $
     replicateConcurrently_ 64 $ forever $ join $ atomically $ readTChan jb
 
-kybd :: TVar DB -> TChan (IO ()) -> IO ()
+kybd :: TVar [DB] -> TChan (IO ()) -> IO ()
 kybd db jb = hSetBuffering stdin LineBuffering >> hSetEcho stdin True >> loop
   where
     loop = getLine >>= \l -> case words l of
@@ -94,13 +65,13 @@ kybd db jb = hSetBuffering stdin LineBuffering >> hSetEcho stdin True >> loop
         runPlay db jb "p1" "a1"
         return loop
       ["set",lbl,val] -> join $ atomically $ do
-        modifyTVar' db $ modifyLabel lbl $ \d -> case d of
+        modifyTVar' db $ modifyDB lbl $ \d -> case d of
           Osc n (Sine sr a o _) en q -> Osc n (Sine sr a o $ read val) en q
           Amp n i _ q -> Amp n i (read val) q
           _ -> d
         return loop
       ["tog", lbl] -> do
-        atomically $ modifyTVar' db $ modifyLabel lbl $ \d -> case d of
+        atomically $ modifyTVar' db $ modifyDB lbl $ \d -> case d of
           Osc n s en q -> Osc n s (not en) q
           _ -> d
         loop
@@ -111,21 +82,25 @@ kybd db jb = hSetBuffering stdin LineBuffering >> hSetEcho stdin True >> loop
       ["amp",lbl,i,a] -> atomically (runAmp db jb lbl i $ read a) >> loop
       _ -> loop
 
--- | sine gen with sample rate, amplitude, offset, frequency
-data Osc = Sine Double Double Double Double deriving Eq
+data Osc
+  = -- | sample rate, amplitude, offset, frequency
+    Sine Double Double Double Double
+  | -- | frequency
+    Saw Double
+  deriving Eq
 
-runOsc :: TVar DB -> TChan (IO ()) -> String -> Osc -> Bool -> STM ()
+runOsc :: TVar [DB] -> TChan (IO ()) -> String -> Osc -> Bool -> STM ()
 runOsc db jb n s en = do
   t <- newTBQueue qlen
-  modifyTVar' db $ addDB $ Osc n s en t
+  modifyTVar' db (Osc n s en t:)
   writeTChan jb $ osc db n
 
-osc :: TVar DB -> String -> IO ()
-osc db n = readTVarIO db >>= \d -> case lookupLabel n d of
+osc :: TVar [DB] -> String -> IO ()
+osc db n = readTVarIO db >>= \d -> case lookupDB n d of
   Just (Osc _ (Sine _ _ o _) _ _) -> go o
   _ -> return ()
   where
-    go phi = join $ atomically $ readTVar db >>= \d -> case lookupLabel n d of
+    go phi = join $ atomically $ readTVar db >>= \d -> case lookupDB n d of
       Just (Osc _ (Sine sr a _ f) en q)
         | en -> let (phi', samples) = mapAccumL (step sr a f) phi [0..chunkSize - 1]
           in writeTBQueue q samples $> go phi'
@@ -138,30 +113,18 @@ osc db n = readTVarIO db >>= \d -> case lookupLabel n d of
 chunkSize :: Int
 chunkSize = 64
 
-incAmp :: Osc -> Osc
-incAmp (Sine sr a o f) = Sine sr (a+0.1) o f
-
-decAmp :: Osc -> Osc
-decAmp (Sine sr a o f) = Sine sr (a-0.1) o f
-
-incFreq :: Osc -> Osc
-incFreq (Sine sr a o f) = Sine sr a o (f+10)
-
-decFreq :: Osc -> Osc
-decFreq (Sine sr a o f) = Sine sr a o (f-10)
-
-runPlay :: TVar DB -> TChan (IO ()) -> String -> String -> STM ()
+runPlay :: TVar [DB] -> TChan (IO ()) -> String -> String -> STM ()
 runPlay db jb n i = do
-  modifyTVar' db $ addDB $ Play n i
+  modifyTVar' db (Play n i:)
   writeTChan  jb $ play db n
 
-play :: TVar DB -> String -> IO ()
+play :: TVar [DB] -> String -> IO ()
 play db n = withCreateProcess aplay $ \ihM ohM ehM _ -> case (ihM,ohM,ehM) of
   (Just ih, Just oh, Just eh) -> race_ (ignore oh) $ race_ (ignore eh) $
     hSetBuffering ih NoBuffering >> hSetBinaryMode ih True >> loop ih
   _ -> throwIO $ DBErr $ n++ ": process misconfigured"
   where
-    loop ih = join $ atomically $ readTVar db >>= \d -> case lookupLabel n d of
+    loop ih = join $ atomically $ readTVar db >>= \d -> case lookupDB n d of
       Just (Play _ i) -> do
         samples <- readSamples d i
         return $ do
@@ -183,49 +146,48 @@ clip d
   | d < -1 = -1
   | otherwise = d
 
-runMix :: TVar DB -> TChan (IO ()) -> String -> [String] -> STM ()
+runMix :: TVar [DB] -> TChan (IO ()) -> String -> [String] -> STM ()
 runMix db jb n is = do
   q <- newTBQueue qlen
-  modifyTVar' db $ addDB $ Mix n is q
+  modifyTVar' db (Mix n is q:)
   writeTChan jb loop
   where
-    loop = join $ atomically $ readTVar db >>= \d -> case lookupLabel n d of
+    loop = join $ atomically $ readTVar db >>= \d -> case lookupDB n d of
       Just (Mix _ is' q) -> do
         ins <- mapM (readSamples d) is'
         writeTBQueue q $ map sum $ transpose ins
         return loop
       _ -> return $ return ()
 
-runSplit :: TVar DB -> TChan (IO ()) -> String -> String -> Int -> STM ()
+runSplit :: TVar [DB] -> TChan (IO ()) -> String -> String -> Int -> STM ()
 runSplit db jb n i os = do
   qs <- replicateM os $ newTBQueue qlen
-  modifyTVar' db $ addDB $ Split n i qs
+  modifyTVar' db (Split n i qs:)
   writeTChan  jb loop
   where
-    loop = join $ atomically $ readTVar db >>= \d -> case lookupLabel n d of
+    loop = join $ atomically $ readTVar db >>= \d -> case lookupDB n d of
       Just (Split _ i' qs) -> do
         inp <- readSamples d i'
         mapM_ (`writeTBQueue` inp) qs $> loop
       _ -> return $ return ()
 
-runAmp :: TVar DB -> TChan (IO ()) -> String -> String -> Double -> STM ()
+runAmp :: TVar [DB] -> TChan (IO ()) -> String -> String -> Double -> STM ()
 runAmp db jb n i a = newTBQueue qlen >>= \q -> do
-  modifyTVar' db $ addDB $ Amp n i a q
+  modifyTVar' db (Amp n i a q:)
   writeTChan jb loop
   where
-    loop = join $ atomically $ readTVar db >>= \d -> case lookupLabel n d of
+    loop = join $ atomically $ readTVar db >>= \d -> case lookupDB n d of
       Just (Amp _ i' a' q) -> do
         writeTBQueue q . map (a'*) =<< readSamples d i'
         return loop
       _ -> return $ return ()
 
-readSamples :: DB -> String -> STM [Double]
-readSamples d n = case lookupLabel n d of
+readSamples :: [DB] -> String -> STM [Double]
+readSamples d n = case lookupDB n d of
   Just (Osc _ _ _ iq) -> readTBQueue iq
   Just (Mix _ _ iq) -> readTBQueue iq
   Just (Split _ _ iqs) -> readTBQueue $ iqs !! read (snd $ splitLabel n)
   Just (Amp _ _ _ iq) -> readTBQueue iq
-  Just DB{} -> return $ replicate chunkSize 0
   Just Play{} -> return $ replicate chunkSize 0
   Just Delay{} -> throwSTM $ DBErr "readSamples: delay not implemented"
   Just Wave{} -> return $ replicate chunkSize 0
@@ -241,9 +203,11 @@ instance Show DBErr where
 instance Exception DBErr
 
 renderDB :: DB -> String
-renderDB (DB dbs) = unlines $ map renderDB dbs
-renderDB (Osc n (Sine sr a o f) en _) = unwords["osc",n,"sine",show sr++"/s"
-  ,show a++"x",show o++"r",show f++"hz",if en then "on" else "off"]
+renderDB (Osc n s en _) = unwords["osc",n
+  , case s of
+      Sine sr a o f -> unwords["sine",show sr++"/s",show a++"x",show o++"r",show f++"hz"]
+      Saw f -> unwords["saw",show f++"hz"]
+  , if en then "on" else "off"]
 renderDB (Play n src) = unwords ["play",n,"in="++src]
 renderDB (Mix n is _) = unwords ["mix",n,unwords["in="++i|i <- is]]
 renderDB (Split n i os) = unwords ["split",n,"in="++i,"out="++show (length os)]
@@ -251,15 +215,15 @@ renderDB (Delay n i t _) = unwords ["delay",n,"in="++i,show t ++ " s"]
 renderDB (Amp n i g _) = unwords ["amp",n,"in="++i,show g ++ "x"]
 renderDB (Wave f _) = unwords ["wav",f]
 
-ui :: TVar DB -> IO ()
+ui :: TVar [DB] -> IO ()
 ui db = hSetBuffering stdout NoBuffering >> readTVarIO db >>= loop
   where
     loop d = do
       putStr clearScreen >> putStr (display d)
       join $ atomically $ readTVar db >>= \d' -> check (d /= d') $> loop d'
 
-display :: DB -> String
-display d = unlines ["Digi₿0$$ v" ++ showVersion version, renderDB d] ++ "₿> "
+display :: [DB] -> String
+display d = unlines ["Digi₿0$$ v" ++ showVersion version, unlines $ renderDB <$> d] ++ "₿> "
 
 clearScreen :: String
 clearScreen = "\x1b[2J\x1b[H"
