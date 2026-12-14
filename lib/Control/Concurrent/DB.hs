@@ -125,10 +125,10 @@ osc db n = readTVarIO db >>= \d -> case lookupLabel n d of
   _ -> return ()
   where
     go phi = join $ atomically $ readTVar db >>= \d -> case lookupLabel n d of
-      Just (Osc _ (Sine sr a _ f) en q) -> do
-        unless en retry
-        let (phi', samples) = mapAccumL (step sr a f) phi [0..chunkSize - 1]
-        writeTBQueue q samples $> go phi'
+      Just (Osc _ (Sine sr a _ f) en q)
+        | en -> let (phi', samples) = mapAccumL (step sr a f) phi [0..chunkSize - 1]
+          in writeTBQueue q samples $> go phi'
+        | otherwise -> writeTBQueue q (replicate chunkSize 0) $> go phi
       _ -> return $ return ()
       where
         step sr a f p _ = let p' = p + f / sr
