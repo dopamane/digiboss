@@ -68,12 +68,6 @@ rmSine n (DB dbs) = DB $ filter byLabel dbs
     byLabel _ = True
 rmSine _ db = db
 
-runOsc :: TVar DB -> TChan (IO ()) -> String -> Osc -> Bool -> STM ()
-runOsc db jb n s en = do
-  t <- newTBQueue qlen
-  modifyTVar' db $ addDB $ Osc n s en t
-  writeTChan jb $ osc db n
-
 rmPlay :: String -> DB -> DB
 rmPlay n (DB dbs) = DB $ filter byLabel dbs
   where
@@ -81,23 +75,12 @@ rmPlay n (DB dbs) = DB $ filter byLabel dbs
     byLabel _ = True
 rmPlay _ db = db
 
-runPlay :: TVar DB -> TChan (IO ()) -> String -> String -> STM ()
-runPlay db jb n i = do
-  modifyTVar' db $ addDB $ Play n i
-  writeTChan  jb $ play db n
-
 rmMix :: String -> DB -> DB
 rmMix l (DB dbs) = DB $ filter byLabel dbs
   where
     byLabel (Mix n _ _) = n /= l
     byLabel _ = True
 rmMix _ db = db
-
-runMix :: TVar DB -> TChan (IO ()) -> String -> [String] -> STM ()
-runMix db jb n is = do
-  q <- newTBQueue qlen
-  modifyTVar' db $ addDB $ Mix n is q
-  writeTChan jb $ mix db n
 
 runDB :: IO ()
 runDB = do
@@ -109,32 +92,32 @@ runDB = do
 kybd :: TVar DB -> TChan (IO ()) -> IO ()
 kybd db jb = hSetBuffering stdin LineBuffering >> hSetEcho stdin True >> loop
   where
-    loop = do
-      l <- getLine
-      case words l of
-        ["quit"] -> return ()
-        ["tone", hz] -> join $ atomically $ do
-          runOsc db jb "sine1" (Sine 44100 0.5 0 $ read hz) True
-          runPlay db jb "play1" "sine1"
-          return loop
-        ["osc", "tog", lbl] -> do
-          atomically $ modifyTVar' db $ modifyLabel lbl $ \d -> case d of
-            Osc n s en q -> Osc n s (not en) q
-            _ -> d
-          loop
-        ["osc","sine",lbl] ->
-          atomically (runOsc db jb lbl (Sine 44100 0.5 0 440) False) >> loop
-        ("mix":lbl:inp) -> atomically (runMix db jb lbl inp) >> loop
-        ["play",lbl,inp] -> atomically (runPlay db jb lbl inp) >> loop
-        ["split",lbl,inp,out] -> join $ atomically $ do
-          qs <- replicateM (read out) $ newTBQueue qlen
-          modifyTVar' db $ addDB $ Split lbl inp qs
-          writeTChan  jb $ split db lbl
-          return loop
-        _ -> loop -- fail $ "unknown cmd: " ++ show l
+    loop = getLine >>= \l -> case words l of
+      ["quit"] -> return ()
+      ["tone", hz] -> join $ atomically $ do
+        runOsc db jb "sine1" (Sine 44100 0.5 0 $ read hz) True
+        runPlay db jb "play1" "sine1"
+        return loop
+      ["osc", "tog", lbl] -> do
+        atomically $ modifyTVar' db $ modifyLabel lbl $ \d -> case d of
+          Osc n s en q -> Osc n s (not en) q
+          _ -> d
+        loop
+      ["osc","sine",lbl] ->
+        atomically (runOsc db jb lbl (Sine 44100 0.5 0 440) False) >> loop
+      ("mix":lbl:inp) -> atomically (runMix db jb lbl inp) >> loop
+      ["play",lbl,inp] -> atomically (runPlay db jb lbl inp) >> loop
+      ["split",lbl,inp,out] -> atomically (runSplit db jb lbl inp $ read out) >> loop
+      _ -> loop
 
 -- | sine gen with sample rate, amplitude, offset, frequency
 data Osc = Sine Double Double Double Double deriving Eq
+
+runOsc :: TVar DB -> TChan (IO ()) -> String -> Osc -> Bool -> STM ()
+runOsc db jb n s en = do
+  t <- newTBQueue qlen
+  modifyTVar' db $ addDB $ Osc n s en t
+  writeTChan jb $ osc db n
 
 osc :: TVar DB -> String -> IO ()
 osc db n = readTVarIO db >>= \d -> case lookupLabel n d of
@@ -165,6 +148,11 @@ incFreq (Sine sr a o f) = Sine sr a o (f+10)
 
 decFreq :: Osc -> Osc
 decFreq (Sine sr a o f) = Sine sr a o (f-10)
+
+runPlay :: TVar DB -> TChan (IO ()) -> String -> String -> STM ()
+runPlay db jb n i = do
+  modifyTVar' db $ addDB $ Play n i
+  writeTChan  jb $ play db n
 
 play :: TVar DB -> String -> IO ()
 play db n = withCreateProcess aplay $ \ihM ohM ehM _ -> case (ihM,ohM,ehM) of
@@ -199,6 +187,12 @@ clip d
   | d < -1 = -1
   | otherwise = d
 
+runMix :: TVar DB -> TChan (IO ()) -> String -> [String] -> STM ()
+runMix db jb n is = do
+  q <- newTBQueue qlen
+  modifyTVar' db $ addDB $ Mix n is q
+  writeTChan jb $ mix db n
+
 mix :: TVar DB -> String -> IO ()
 mix db n = loop
   where
@@ -213,6 +207,12 @@ mix db n = loop
         writeTBQueue q $ map sum $ transpose ins
         return loop
       _ -> return $ return ()
+
+runSplit :: TVar DB -> TChan (IO ()) -> String -> String -> Int -> STM ()
+runSplit db jb n i os = do
+  qs <- replicateM os $ newTBQueue qlen
+  modifyTVar' db $ addDB $ Split n i qs
+  writeTChan  jb $ split db n
 
 split :: TVar DB -> String -> IO ()
 split db n = loop
@@ -249,9 +249,7 @@ renderDB (Amp n i g _) = unwords ["amp",n,"in="++i,show g ++ "x"]
 renderDB (Wave f _) = unwords ["wav",f]
 
 ui :: TVar DB -> IO ()
-ui db = do
-  hSetBuffering stdout NoBuffering
-  loop =<< readTVarIO db
+ui db = hSetBuffering stdout NoBuffering >> readTVarIO db >>= loop
   where
     loop d = do
       putStr clearScreen >> putStr (display d)
