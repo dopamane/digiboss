@@ -95,16 +95,22 @@ kybd db jb = hSetBuffering stdin LineBuffering >> hSetEcho stdin True >> loop
     loop = getLine >>= \l -> case words l of
       ["quit"] -> return ()
       ["tone", hz] -> join $ atomically $ do
-        runOsc db jb "sine1" (Sine 44100 0.5 0 $ read hz) True
-        runPlay db jb "play1" "sine1"
+        runOsc db jb "s1" (Sine 44100 1 0 $ read hz) True
+        runAmp db jb "a1" "s1" 0.60
+        runPlay db jb "p1" "a1"
         return loop
-      ["osc", "tog", lbl] -> do
+      ["set",lbl,val] -> join $ atomically $ do
+        modifyTVar' db $ modifyLabel lbl $ \d -> case d of
+          Osc n (Sine sr a o _) en q -> Osc n (Sine sr a o $ read val) en q
+          Amp n i _ q -> Amp n i (read val) q
+          _ -> d
+        return loop
+      ["tog", lbl] -> do
         atomically $ modifyTVar' db $ modifyLabel lbl $ \d -> case d of
           Osc n s en q -> Osc n s (not en) q
           _ -> d
         loop
-      ["osc","sine",lbl] ->
-        atomically (runOsc db jb lbl (Sine 44100 0.5 0 440) False) >> loop
+      ["sine",lbl] -> atomically (runOsc db jb lbl (Sine 44100 1 0 440) False) >> loop
       ("mix":lbl:inp) -> atomically (runMix db jb lbl inp) >> loop
       ["play",lbl,inp] -> atomically (runPlay db jb lbl inp) >> loop
       ["split",lbl,inp,out] -> atomically (runSplit db jb lbl inp $ read out) >> loop
