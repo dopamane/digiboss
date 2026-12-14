@@ -26,9 +26,13 @@ addDB :: DB -> DB -> DB
 addDB db (DB dbs) = DB $ db:dbs
 addDB _ db = db
 
+splitLabel :: String -> (String,String)
+splitLabel l = let (pfx,sfx) = span (/= '-') l in (pfx, drop 1 sfx)
+
 lookupLabel :: String -> DB -> Maybe DB
-lookupLabel l = go
+lookupLabel lFull = go
   where
+    (l,_) = splitLabel lFull
     go (DB dbs) = listToMaybe $ mapMaybe go dbs
     go db@(Osc n _ _ _) = guard (n == l) $> db
     go db@(Play n _) = guard (n == l) $> db
@@ -39,8 +43,9 @@ lookupLabel l = go
     go db@(Wave n _) = guard (n == l) $> db
 
 modifyLabel :: String -> (DB -> DB) -> DB -> DB
-modifyLabel l f = go
+modifyLabel lFull f = go
   where
+    (l,_) = splitLabel lFull
     go (DB dbs) = DB $ map go dbs
     go db@(Osc n _ _ _) = applyWhen (n == l) f db
     go db@(Play n _) = applyWhen (n == l) f db
@@ -176,16 +181,16 @@ play :: TVar DB -> String -> IO ()
 play db n = withCreateProcess aplay $ \ihM ohM ehM _ -> case (ihM,ohM,ehM) of
   (Just ih, Just oh, Just eh) -> race_ (ignore oh) $ race_ (ignore eh) $
     hSetBuffering ih NoBuffering >> hSetBinaryMode ih True >> loop ih
-  _ -> throwIO $ DBErr "play: process misconfigured"
+  _ -> throwIO $ DBErr $ n++ ": process misconfigured"
   where
     loop ih = join $ atomically $ readTVar db >>= \d -> case lookupLabel n d of
       Just (Play _ i) -> do
-        q <- case lookupLabel i d of
-          Just (Osc _ _ _ q) -> return q
-          Just (Mix _ _ q) -> return q
-          Just _ -> throwSTM $ DBErr $ "play: input not supported: " ++ i
+        samples <- case lookupLabel i d of
+          Just (Osc _ _ _ q) -> readTBQueue q
+          Just (Mix _ _ q) -> readTBQueue q
+          Just (Split _ _ iqs) -> let (_,sfx) = splitLabel i in readTBQueue $ iqs !! read sfx
+          Just _ -> throwSTM $ DBErr $ n ++ ": input not supported: " ++ i
           Nothing -> retry
-        samples <- readTBQueue q
         return $ do
           either (throwIO . DBErr) (BS.hPutStr ih) $ denorm 16 $ map clip samples
           loop ih
@@ -213,7 +218,9 @@ mix db n = loop
         ins <- forM is $ \l -> case lookupLabel l d of
           Just (Osc _ _ _ iq) -> readTBQueue iq
           Just (Mix _ _ iq) -> readTBQueue iq
-          _ -> throwSTM $ DBErr $ "mix: input does not exist for label " ++ l
+          Just (Split _ _ iqs) -> let (_,sfx) = splitLabel l in readTBQueue $ iqs !! read sfx
+          Just _ -> throwSTM $ DBErr $ n ++ ": input not supported: " ++ l
+          Nothing -> retry
         writeTBQueue q $ map sum $ transpose ins
         return loop
       _ -> return $ return ()
@@ -226,8 +233,10 @@ split db n = loop
         inp <- case lookupLabel i d of
           Just (Osc _ _ _ iq) -> readTBQueue iq
           Just (Mix _ _ iq) -> readTBQueue iq
-          _ -> undefined
-        return $ mapConcurrently_ (atomically . flip writeTBQueue inp) qs >> loop
+          Just (Split _ _ iqs) -> let (_,sfx) = splitLabel i in readTBQueue $ iqs !! read sfx
+          Just _ -> throwSTM $ DBErr $ n ++ ": input not supported: " ++ show i
+          Nothing -> retry
+        mapM_ (`writeTBQueue` inp) qs $> loop
       _ -> return $ return ()
 
 qlen :: Num a => a
