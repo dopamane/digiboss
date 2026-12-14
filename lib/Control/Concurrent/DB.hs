@@ -55,12 +55,6 @@ modifyLabel lFull f = go
     go db@(Amp n _ _ _) = applyWhen (n == l) f db
     go db@(Wave n _) = applyWhen (n == l) f db
 
-modifySine :: String -> (Osc -> Osc) -> DB -> DB
-modifySine l f = modifyLabel l go
-  where
-    go (Osc n s e t) = Osc n (f s) e t
-    go db = db
-
 rmSine :: String -> DB -> DB
 rmSine n (DB dbs) = DB $ filter byLabel dbs
   where
@@ -169,13 +163,7 @@ play db n = withCreateProcess aplay $ \ihM ohM ehM _ -> case (ihM,ohM,ehM) of
   where
     loop ih = join $ atomically $ readTVar db >>= \d -> case lookupLabel n d of
       Just (Play _ i) -> do
-        samples <- case lookupLabel i d of
-          Just (Osc _ _ _ q) -> readTBQueue q
-          Just (Mix _ _ q) -> readTBQueue q
-          Just (Split _ _ qs) -> readTBQueue $ qs !! read (snd $ splitLabel i)
-          Just (Amp _ _ _ q) -> readTBQueue q
-          Just _ -> throwSTM $ DBErr $ n ++ ": input not supported: " ++ i
-          Nothing -> retry
+        samples <- readSamples d i
         return $ do
           either (throwIO . DBErr) (BS.hPutStr ih) $ denorm 16 $ map clip samples
           loop ih
@@ -199,20 +187,11 @@ runMix :: TVar DB -> TChan (IO ()) -> String -> [String] -> STM ()
 runMix db jb n is = do
   q <- newTBQueue qlen
   modifyTVar' db $ addDB $ Mix n is q
-  writeTChan jb $ mix db n
-
-mix :: TVar DB -> String -> IO ()
-mix db n = loop
+  writeTChan jb loop
   where
     loop = join $ atomically $ readTVar db >>= \d -> case lookupLabel n d of
-      Just (Mix _ is q) -> do
-        ins <- forM is $ \l -> case lookupLabel l d of
-          Just (Osc _ _ _ iq) -> readTBQueue iq
-          Just (Mix _ _ iq) -> readTBQueue iq
-          Just (Split _ _ iqs) -> readTBQueue $ iqs !! read (snd $ splitLabel l)
-          Just (Amp _ _ _ iq) -> readTBQueue iq
-          Just _ -> throwSTM $ DBErr $ n ++ ": input not supported: " ++ l
-          Nothing -> retry
+      Just (Mix _ is' q) -> do
+        ins <- mapM (readSamples d) is'
         writeTBQueue q $ map sum $ transpose ins
         return loop
       _ -> return $ return ()
@@ -221,42 +200,36 @@ runSplit :: TVar DB -> TChan (IO ()) -> String -> String -> Int -> STM ()
 runSplit db jb n i os = do
   qs <- replicateM os $ newTBQueue qlen
   modifyTVar' db $ addDB $ Split n i qs
-  writeTChan  jb $ split db n
-
-split :: TVar DB -> String -> IO ()
-split db n = loop
+  writeTChan  jb loop
   where
     loop = join $ atomically $ readTVar db >>= \d -> case lookupLabel n d of
-      Just (Split _ i qs) -> do
-        inp <- case lookupLabel i d of
-          Just (Osc _ _ _ iq) -> readTBQueue iq
-          Just (Mix _ _ iq) -> readTBQueue iq
-          Just (Split _ _ iqs) -> readTBQueue $ iqs !! read (snd $ splitLabel i)
-          Just (Amp _ _ _ iq) -> readTBQueue iq
-          Just _ -> throwSTM $ DBErr $ n ++ ": input not supported: " ++ show i
-          Nothing -> retry
+      Just (Split _ i' qs) -> do
+        inp <- readSamples d i'
         mapM_ (`writeTBQueue` inp) qs $> loop
       _ -> return $ return ()
 
 runAmp :: TVar DB -> TChan (IO ()) -> String -> String -> Double -> STM ()
 runAmp db jb n i a = newTBQueue qlen >>= \q -> do
   modifyTVar' db $ addDB $ Amp n i a q
-  writeTChan jb $ amp db n
-
-amp :: TVar DB -> String -> IO ()
-amp db n = loop
+  writeTChan jb loop
   where
     loop = join $ atomically $ readTVar db >>= \d -> case lookupLabel n d of
-      Just (Amp _ i a q) -> do
-        samples <- case lookupLabel i d of
-          Just (Osc _ _ _ iq) -> readTBQueue iq
-          Just (Mix _ _ iq) -> readTBQueue iq
-          Just (Split _ _ iqs) -> readTBQueue $ iqs !! read (snd $ splitLabel i)
-          Just (Amp _ _ _ iq) -> readTBQueue iq
-          _ -> return $ replicate chunkSize 0
-        writeTBQueue q $ map (a*) samples
+      Just (Amp _ i' a' q) -> do
+        writeTBQueue q . map (a'*) =<< readSamples d i'
         return loop
       _ -> return $ return ()
+
+readSamples :: DB -> String -> STM [Double]
+readSamples d n = case lookupLabel n d of
+  Just (Osc _ _ _ iq) -> readTBQueue iq
+  Just (Mix _ _ iq) -> readTBQueue iq
+  Just (Split _ _ iqs) -> readTBQueue $ iqs !! read (snd $ splitLabel n)
+  Just (Amp _ _ _ iq) -> readTBQueue iq
+  Just DB{} -> return $ replicate chunkSize 0
+  Just Play{} -> return $ replicate chunkSize 0
+  Just Delay{} -> throwSTM $ DBErr "readSamples: delay not implemented"
+  Just Wave{} -> return $ replicate chunkSize 0
+  Nothing -> return $ replicate chunkSize 0
 
 qlen :: Num a => a
 qlen = 64
