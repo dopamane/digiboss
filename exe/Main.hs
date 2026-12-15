@@ -7,12 +7,13 @@ import Paths_digiboss
 
 main :: IO ()
 main = do
-  () <- customExecParser (prefs $ showHelpOnError <> showHelpOnEmpty) $
+  j <- customExecParser (prefs $ showHelpOnError <> showHelpOnEmpty) $
     info (parser <**> simpleVersioner (showVersion version) <**> helper) $
     progDesc "DigiBoss realtime synthesizer"
-  runDB
+  runDB j
 
-type CLI = ()
+type CLI = Int
 
 parser :: Parser CLI
-parser = pure ()
+parser = option auto $ short 'j' <> metavar "INT" <> value 64 <> showDefault
+  <> help "max concurrent jobs"

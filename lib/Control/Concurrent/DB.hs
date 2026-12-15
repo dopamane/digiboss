@@ -47,12 +47,12 @@ modifyDB lFull f = map $ \d -> applyWhen (readLabel d == l) f d
   where
     (l,_) = splitLabel lFull
 
-runDB :: IO ()
-runDB = do
+runDB :: Int -> IO ()
+runDB j = do
   db <- newTVarIO []
   jb <- newTChanIO
   race_ (ui db) $ race_ (kybd db jb) $
-    replicateConcurrently_ 64 $ forever $ join $ atomically $ readTChan jb
+    replicateConcurrently_ j $ forever $ join $ atomically $ readTChan jb
 
 kybd :: TVar [DB] -> TChan (IO ()) -> IO ()
 kybd db jb = hSetBuffering stdin LineBuffering >> hSetEcho stdin True >> loop
