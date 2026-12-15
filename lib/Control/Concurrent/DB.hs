@@ -9,6 +9,7 @@ import qualified Data.ByteString.Lazy as BS
 import Data.Function
 import Data.Functor
 import Data.List
+import Data.Maybe
 import Data.Version
 import Data.Wav
 import Paths_digiboss
@@ -69,6 +70,16 @@ kybd db jb = hSetBuffering stdin LineBuffering >> hSetEcho stdin True >> loop
         runAmp db jb "a1" "b1" 0.60
         runPlay db jb "p1" "a1"
         return loop
+      ["test"] -> join $ atomically $ do
+        runOsc db jb "saw" (Saw 44100 300) True
+        runSplit db jb "insplit" "saw" 2
+        runMix db jb "fdbck" ["insplit-1", "amp"]
+        runDelay db jb "delay" "fdbck" 0.050
+        runSplit db jb "dsplit" "delay" 2
+        runAmp db jb "amp" "dsplit-1" 0.30
+        runMix db jb "omix" ["dsplit-0", "insplit-0"]
+        runPlay db jb "player" "omix"
+        return loop
       ["set",lbl,val] -> join $ atomically $ do
         modifyTVar' db $ modifyDB lbl $ \d -> case d of
           Osc n (Sine sr a o _) en q -> Osc n (Sine sr a o $ read val) en q
@@ -112,7 +123,7 @@ osc db n = readTVarIO db >>= \d -> case lookupDB n d of
         | en -> case s of
           Sine sr a _ f -> let (phi', samples) = phaseAccum sr f phi $ \p -> a*sin(2*pi*p)
             in writeTBQueue q samples $> go phi'
-          Saw sr f -> let (phi', samples) = phaseAccum sr f phi $ \p -> 2*p-1
+          Saw sr f -> let (phi', samples) = phaseAccum sr f phi $ \p -> 0.5*2*p-1
             in writeTBQueue q samples $> go phi'
         | otherwise -> writeTBQueue q (replicate chunkSize 0) $> go phi
       _ -> return $ return ()
@@ -196,16 +207,33 @@ runAmp db jb n i a = newTBQueue qlen >>= \q -> do
         return loop
       _ -> return $ return ()
 
+runDelay :: TVar [DB] -> TChan (IO ()) -> String -> String -> Double -> STM ()
+runDelay db jb n i t = newTBQueue qlen >>= \q -> do
+  modifyTVar' db (Delay n i t q:)
+  b <- newTVar $ replicate (round $ t*44100) 0
+  writeTChan jb $ loop b
+  where
+    loop b = join $ atomically $ readTVar db >>= \d -> case lookupDB n d of
+      Just (Delay _ i' _ q) -> do
+        samples <- readSamples d i'
+        (samples', rest) <- splitAt chunkSize <$> readTVar b
+        writeTBQueue q samples'
+        writeTVar b $ rest ++ samples
+        return $ loop b
+      _ -> return $ return ()
+
 readSamples :: [DB] -> String -> STM [Double]
 readSamples d n = case lookupDB n d of
-  Just (Osc _ _ _ iq) -> readTBQueue iq
-  Just (Mix _ _ iq) -> readTBQueue iq
-  Just (Split _ _ iqs) -> readTBQueue $ iqs !! read (snd $ splitLabel n)
-  Just (Amp _ _ _ iq) -> readTBQueue iq
+  Just (Osc _ _ _ iq) -> readChunk iq
+  Just (Mix _ _ iq) -> readChunk iq
+  Just (Split _ _ iqs) -> readChunk $ iqs !! read (snd $ splitLabel n)
+  Just (Amp _ _ _ iq) -> readChunk iq
   Just Play{} -> return $ replicate chunkSize 0
-  Just Delay{} -> throwSTM $ DBErr "readSamples: delay not implemented"
+  Just (Delay _ _ _ iq) -> readChunk iq
   Just Wave{} -> return $ replicate chunkSize 0
   Nothing -> return $ replicate chunkSize 0
+  where
+    readChunk = fmap (fromMaybe $ replicate chunkSize 0) . tryReadTBQueue
 
 qlen :: Num a => a
 qlen = 64
