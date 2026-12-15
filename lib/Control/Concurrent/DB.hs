@@ -1,4 +1,4 @@
-module Control.Concurrent.DB (DB(..), runDB) where
+module Control.Concurrent.DB (DB(..), V(..), runDB) where
 
 import Control.Concurrent.Async
 import Control.Concurrent.STM
@@ -20,9 +20,12 @@ import System.Process
 
 data DB = Osc String Osc Bool (TBQueue [Double]) | Play String String Int
   | Mix String [String] (TBQueue [Double]) | Split String String [TBQueue [Double]]
-  | Delay String String Double (TBQueue [Double]) | Amp String String Double (TBQueue [Double])
+  | Delay String String Double (TBQueue [Double]) | Amp String String V (TBQueue [Double])
   | Wave FilePath (TBQueue [Double])
   deriving Eq
+
+-- | value either stream or constant
+data V = S String | C Double deriving Eq
 
 readLabel :: DB -> String
 readLabel db = case db of
@@ -61,29 +64,25 @@ kybd db jb = hSetBuffering stdin LineBuffering >> hSetEcho stdin True >> loop
       ["quit"] -> return ()
       ["tone", hz] -> join $ atomically $ do
         runOsc db jb "s1" (Sine 44100 1 0 $ read hz) True
-        runAmp db jb "a1" "s1" 0.60
+        runAmp db jb "a1" "s1" $ C 0.60
         runPlay db jb "p1" "a1" 44100
         return loop
       ["buzz", hz] -> join $ atomically $ do
         runOsc db jb "b1" (Saw 44100 0.65 0 $ read hz) True
-        runAmp db jb "a1" "b1" 0.60
+        runAmp db jb "a1" "b1" $ C 0.60
         runPlay db jb "p1" "a1" 44100
         return loop
       ["test"] -> join $ atomically $ do
-        runOsc db jb "saw" (Saw 44100 0.5 0 300) True
-        runSplit db jb "insplit" "saw" 2
-        runMix db jb "fdbck" ["insplit-1", "amp"]
-        runDelay db jb "delay" "fdbck" 0.050
-        runSplit db jb "dsplit" "delay" 2
-        runAmp db jb "amp" "dsplit-1" 0.30
-        runMix db jb "omix" ["dsplit-0", "insplit-0"]
-        runPlay db jb "player" "omix" 44100
+        runOsc db jb "s1" (Sine 44100 1 0 440) True
+        runAmp db jb "a1" "s1" $ S "lfo"
+        runPlay db jb "p1" "a1" 44100
+        runOsc db jb "lfo" (Sine 44100 1 0 0.5) True
         return loop
       ["set",lbl,val] -> join $ atomically $ do
         modifyTVar' db $ modifyDB lbl $ \d -> case d of
           Osc n (Sine sr a o _) en q -> Osc n (Sine sr a o $ read val) en q
           Osc n (Saw sr a o _) en q -> Osc n (Saw sr a o $ read val) en q
-          Amp n i _ q -> Amp n i (read val) q
+          Amp n i _ q -> Amp n i (C (read val)) q
           _ -> d
         return loop
       ["tog", lbl] -> do
@@ -96,7 +95,7 @@ kybd db jb = hSetBuffering stdin LineBuffering >> hSetEcho stdin True >> loop
       ("mix":lbl:inp) -> atomically (runMix db jb lbl inp) >> loop
       ["play",lbl,inp,sr] -> atomically (runPlay db jb lbl inp $ read sr) >> loop
       ["split",lbl,inp,out] -> atomically (runSplit db jb lbl inp $ read out) >> loop
-      ["amp",lbl,i,a] -> atomically (runAmp db jb lbl i $ read a) >> loop
+      ["amp",lbl,i,a] -> atomically (runAmp db jb lbl i $ C $ read a) >> loop
       ["rm",lbl] -> atomically (modifyTVar' db $ filter $ \d -> readLabel d /= lbl) >> loop
       ["wav",f] -> atomically (runWav db jb f) >> loop
       _ -> loop
@@ -198,14 +197,18 @@ runSplit db jb n i os = do
         mapM_ (`writeTBQueue` inp) qs $> loop
       _ -> return $ return ()
 
-runAmp :: TVar [DB] -> TChan (IO ()) -> String -> String -> Double -> STM ()
+runAmp :: TVar [DB] -> TChan (IO ()) -> String -> String -> V -> STM ()
 runAmp db jb n i a = newTBQueue qlen >>= \q -> do
   modifyTVar' db (Amp n i a q:)
   writeTChan jb loop
   where
     loop = join $ atomically $ readTVar db >>= \d -> case lookupDB n d of
-      Just (Amp _ i' a' q) -> do
-        writeTBQueue q . map (a'*) =<< readSamples d i'
+      Just (Amp _ i' v q) -> do
+        is <- readSamples d i'
+        gs <- case v of
+          C c' -> return $ replicate qlen c'
+          S s' -> readSamples d s'
+        writeTBQueue q $ zipWith (*) is gs
         return loop
       _ -> return $ return ()
 
@@ -270,7 +273,9 @@ renderDB (Play n src sr) = unwords ["play",n,"in="++src,show sr++"/s"]
 renderDB (Mix n is _) = unwords ["mix",n,unwords["in="++i|i <- is]]
 renderDB (Split n i os) = unwords ["split",n,"in="++i,"out="++show (length os)]
 renderDB (Delay n i t _) = unwords ["delay",n,"in="++i,show t ++ " s"]
-renderDB (Amp n i g _) = unwords ["amp",n,"in="++i,show g ++ "x"]
+renderDB (Amp n i g _) = unwords ["amp",n,"in="++i, case g of
+  C c -> show c ++ "x"
+  S s -> "g="++s]
 renderDB (Wave f _) = unwords ["wav",f]
 
 ui :: TVar [DB] -> IO ()
