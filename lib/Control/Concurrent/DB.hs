@@ -229,10 +229,14 @@ runWav db jb f = newTBQueue qlen >>= \q -> do
   modifyTVar' db (Wave f q:)
   writeTChan jb $ BS.readFile f >>= \bs -> case toWav $ runGet getRap bs of
     Left err -> throwIO $ DBErr $ "runWav: " ++ err
-    Right (Wav [_, Aud io]) -> loop io
-    Right _ -> throwIO $ DBErr "runWav: unknown wav format"
+    Right (Wav [_, Aud io]) -> loop $ cycle io
+    Right _ -> throwIO $ DBErr $ "runWav: malformed wav: " ++ f
   where
-    loop samples = undefined
+    loop w = join $ atomically $ readTVar db >>= \d -> case lookupDB f d of
+      Just (Wave _ q) -> do
+        let (samples, rest) = splitAt chunkSize w
+        writeTBQueue q samples $> loop rest
+      _ -> return $ return ()
 
 readSamples :: [DB] -> String -> STM [Double]
 readSamples d n = case lookupDB n d of
@@ -242,7 +246,7 @@ readSamples d n = case lookupDB n d of
   Just (Amp _ _ _ iq) -> readChunk iq
   Just Play{} -> return $ replicate chunkSize 0
   Just (Delay _ _ _ iq) -> readChunk iq
-  Just Wave{} -> return $ replicate chunkSize 0
+  Just (Wave _ iq) -> readChunk iq
   Nothing -> return $ replicate chunkSize 0
   where
     readChunk = fmap (fromMaybe $ replicate chunkSize 0) . tryReadTBQueue
