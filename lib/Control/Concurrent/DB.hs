@@ -45,9 +45,6 @@ modifyDB lFull f = map $ \d -> applyWhen (readLabel d == l) f d
   where
     (l,_) = splitLabel lFull
 
-rmDB :: String -> [DB] -> [DB]
-rmDB n = filter $ \d -> readLabel d /= n
-
 runDB :: IO ()
 runDB = do
   db <- newTVarIO []
@@ -98,6 +95,7 @@ kybd db jb = hSetBuffering stdin LineBuffering >> hSetEcho stdin True >> loop
       ["play",lbl,inp] -> atomically (runPlay db jb lbl inp) >> loop
       ["split",lbl,inp,out] -> atomically (runSplit db jb lbl inp $ read out) >> loop
       ["amp",lbl,i,a] -> atomically (runAmp db jb lbl i $ read a) >> loop
+      ["rm",lbl] -> atomically (modifyTVar' db $ filter $ \d -> readLabel d /= lbl) >> loop
       _ -> loop
 
 data Osc
