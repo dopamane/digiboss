@@ -4,12 +4,14 @@ import Control.Concurrent.Async
 import Control.Concurrent.STM
 import Control.Exception
 import Control.Monad
+import Data.Binary.Get
 import qualified Data.ByteString as BSS
 import qualified Data.ByteString.Lazy as BS
 import Data.Function
 import Data.Functor
 import Data.List
 import Data.Maybe
+import Data.Rap
 import Data.Version
 import Data.Wav
 import Paths_digiboss
@@ -96,6 +98,7 @@ kybd db jb = hSetBuffering stdin LineBuffering >> hSetEcho stdin True >> loop
       ["split",lbl,inp,out] -> atomically (runSplit db jb lbl inp $ read out) >> loop
       ["amp",lbl,i,a] -> atomically (runAmp db jb lbl i $ read a) >> loop
       ["rm",lbl] -> atomically (modifyTVar' db $ filter $ \d -> readLabel d /= lbl) >> loop
+      ["wav",f] -> atomically (runWav db jb f) >> loop
       _ -> loop
 
 data Osc
@@ -220,6 +223,16 @@ runDelay db jb n i t = newTBQueue qlen >>= \q -> do
         writeTVar b $ rest ++ samples
         return $ loop b
       _ -> return $ return ()
+
+runWav :: TVar [DB] -> TChan (IO ()) -> FilePath -> STM ()
+runWav db jb f = newTBQueue qlen >>= \q -> do
+  modifyTVar' db (Wave f q:)
+  writeTChan jb $ BS.readFile f >>= \bs -> case toWav $ runGet getRap bs of
+    Left err -> throwIO $ DBErr $ "runWav: " ++ err
+    Right (Wav [_, Aud io]) -> loop io
+    Right _ -> throwIO $ DBErr "runWav: unknown wav format"
+  where
+    loop samples = undefined
 
 readSamples :: [DB] -> String -> STM [Double]
 readSamples d n = case lookupDB n d of
