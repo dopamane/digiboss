@@ -66,12 +66,12 @@ kybd db jb = hSetBuffering stdin LineBuffering >> hSetEcho stdin True >> loop
         runPlay db jb "p1" "a1"
         return loop
       ["buzz", hz] -> join $ atomically $ do
-        runOsc db jb "b1" (Saw 44100 $ read hz) True
+        runOsc db jb "b1" (Saw 44100 0.65 0 $ read hz) True
         runAmp db jb "a1" "b1" 0.60
         runPlay db jb "p1" "a1"
         return loop
       ["test"] -> join $ atomically $ do
-        runOsc db jb "saw" (Saw 44100 300) True
+        runOsc db jb "saw" (Saw 44100 0.5 0 300) True
         runSplit db jb "insplit" "saw" 2
         runMix db jb "fdbck" ["insplit-1", "amp"]
         runDelay db jb "delay" "fdbck" 0.050
@@ -83,6 +83,7 @@ kybd db jb = hSetBuffering stdin LineBuffering >> hSetEcho stdin True >> loop
       ["set",lbl,val] -> join $ atomically $ do
         modifyTVar' db $ modifyDB lbl $ \d -> case d of
           Osc n (Sine sr a o _) en q -> Osc n (Sine sr a o $ read val) en q
+          Osc n (Saw sr a o _) en q -> Osc n (Saw sr a o $ read val) en q
           Amp n i _ q -> Amp n i (read val) q
           _ -> d
         return loop
@@ -92,7 +93,7 @@ kybd db jb = hSetBuffering stdin LineBuffering >> hSetEcho stdin True >> loop
           _ -> d
         loop
       ["sine",lbl] -> atomically (runOsc db jb lbl (Sine 44100 1 0 440) False) >> loop
-      ["saw",lbl] -> atomically (runOsc db jb lbl (Saw 44100 440) False) >> loop
+      ["saw",lbl] -> atomically (runOsc db jb lbl (Saw 44100 1 0 440) False) >> loop
       ("mix":lbl:inp) -> atomically (runMix db jb lbl inp) >> loop
       ["play",lbl,inp] -> atomically (runPlay db jb lbl inp) >> loop
       ["split",lbl,inp,out] -> atomically (runSplit db jb lbl inp $ read out) >> loop
@@ -102,8 +103,8 @@ kybd db jb = hSetBuffering stdin LineBuffering >> hSetEcho stdin True >> loop
 data Osc
   = -- | sample rate, amplitude, offset, frequency
     Sine Double Double Double Double
-  | -- | frequency
-    Saw Double Double
+  | -- | sample rate, amplitude, offset, frequency
+    Saw Double Double Double Double
   deriving Eq
 
 runOsc :: TVar [DB] -> TChan (IO ()) -> String -> Osc -> Bool -> STM ()
@@ -115,7 +116,7 @@ runOsc db jb n s en = do
 osc :: TVar [DB] -> String -> IO ()
 osc db n = readTVarIO db >>= \d -> case lookupDB n d of
   Just (Osc _ (Sine _ _ o _) _ _) -> go o
-  Just (Osc _ (Saw _ _) _ _) -> go 0
+  Just (Osc _ (Saw _ _ o _) _ _) -> go o
   _ -> return ()
   where
     go phi = join $ atomically $ readTVar db >>= \d -> case lookupDB n d of
@@ -123,7 +124,7 @@ osc db n = readTVarIO db >>= \d -> case lookupDB n d of
         | en -> case s of
           Sine sr a _ f -> let (phi', samples) = phaseAccum sr f phi $ \p -> a*sin(2*pi*p)
             in writeTBQueue q samples $> go phi'
-          Saw sr f -> let (phi', samples) = phaseAccum sr f phi $ \p -> 0.5*2*p-1
+          Saw sr a _ f -> let (phi', samples) = phaseAccum sr f phi $ \p -> a*2*p-1
             in writeTBQueue q samples $> go phi'
         | otherwise -> writeTBQueue q (replicate chunkSize 0) $> go phi
       _ -> return $ return ()
@@ -248,7 +249,7 @@ renderDB :: DB -> String
 renderDB (Osc n s en _) = unwords["osc",n
   , case s of
       Sine sr a o f -> unwords["sine",show sr++"/s",show a++"x",show o++"r",show f++"hz"]
-      Saw sr f -> unwords["saw",show sr++"/s",show f++"hz"]
+      Saw sr a o f -> unwords["saw",show sr++"/s",show a++"x",show o++"r",show f++"hz"]
   , if en then "on" else "off"]
 renderDB (Play n src) = unwords ["play",n,"in="++src]
 renderDB (Mix n is _) = unwords ["mix",n,unwords["in="++i|i <- is]]
