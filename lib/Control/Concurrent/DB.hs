@@ -125,7 +125,7 @@ osc db n = readTVarIO db >>= \d -> case lookupDB n d of
         | en -> case s of
           Sine sr a _ f -> let (phi', samples) = phaseAccum sr f phi $ \p -> a*sin(2*pi*p)
             in writeTBQueue q samples $> go phi'
-          Saw sr a _ f -> let (phi', samples) = phaseAccum sr f phi $ \p -> a*2*p-1
+          Saw sr a _ f -> let (phi', samples) = phaseAccum sr f phi $ \p -> a*(2*p-1)
             in writeTBQueue q samples $> go phi'
         | otherwise -> writeTBQueue q (replicate chunkSize 0) $> go phi
       _ -> return $ return ()
