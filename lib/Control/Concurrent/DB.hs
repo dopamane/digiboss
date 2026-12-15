@@ -18,7 +18,7 @@ import Paths_digiboss
 import System.IO
 import System.Process
 
-data DB = Osc String Osc Bool (TBQueue [Double]) | Play String String
+data DB = Osc String Osc Bool (TBQueue [Double]) | Play String String Int
   | Mix String [String] (TBQueue [Double]) | Split String String [TBQueue [Double]]
   | Delay String String Double (TBQueue [Double]) | Amp String String Double (TBQueue [Double])
   | Wave FilePath (TBQueue [Double])
@@ -27,7 +27,7 @@ data DB = Osc String Osc Bool (TBQueue [Double]) | Play String String
 readLabel :: DB -> String
 readLabel db = case db of
   Osc n _ _ _ -> n
-  Play n _ -> n
+  Play n _ _ -> n
   Mix n _ _ -> n
   Split n _ _ -> n
   Delay n _ _ _ -> n
@@ -62,12 +62,12 @@ kybd db jb = hSetBuffering stdin LineBuffering >> hSetEcho stdin True >> loop
       ["tone", hz] -> join $ atomically $ do
         runOsc db jb "s1" (Sine 44100 1 0 $ read hz) True
         runAmp db jb "a1" "s1" 0.60
-        runPlay db jb "p1" "a1"
+        runPlay db jb "p1" "a1" 44100
         return loop
       ["buzz", hz] -> join $ atomically $ do
         runOsc db jb "b1" (Saw 44100 0.65 0 $ read hz) True
         runAmp db jb "a1" "b1" 0.60
-        runPlay db jb "p1" "a1"
+        runPlay db jb "p1" "a1" 44100
         return loop
       ["test"] -> join $ atomically $ do
         runOsc db jb "saw" (Saw 44100 0.5 0 300) True
@@ -77,7 +77,7 @@ kybd db jb = hSetBuffering stdin LineBuffering >> hSetEcho stdin True >> loop
         runSplit db jb "dsplit" "delay" 2
         runAmp db jb "amp" "dsplit-1" 0.30
         runMix db jb "omix" ["dsplit-0", "insplit-0"]
-        runPlay db jb "player" "omix"
+        runPlay db jb "player" "omix" 44100
         return loop
       ["set",lbl,val] -> join $ atomically $ do
         modifyTVar' db $ modifyDB lbl $ \d -> case d of
@@ -94,7 +94,7 @@ kybd db jb = hSetBuffering stdin LineBuffering >> hSetEcho stdin True >> loop
       ["sine",lbl] -> atomically (runOsc db jb lbl (Sine 44100 1 0 440) False) >> loop
       ["saw",lbl] -> atomically (runOsc db jb lbl (Saw 44100 1 0 440) False) >> loop
       ("mix":lbl:inp) -> atomically (runMix db jb lbl inp) >> loop
-      ["play",lbl,inp] -> atomically (runPlay db jb lbl inp) >> loop
+      ["play",lbl,inp,sr] -> atomically (runPlay db jb lbl inp $ read sr) >> loop
       ["split",lbl,inp,out] -> atomically (runSplit db jb lbl inp $ read out) >> loop
       ["amp",lbl,i,a] -> atomically (runAmp db jb lbl i $ read a) >> loop
       ["rm",lbl] -> atomically (modifyTVar' db $ filter $ \d -> readLabel d /= lbl) >> loop
@@ -140,29 +140,29 @@ phaseAccum sr f phi g = mapAccumL step phi [0..chunkSize - 1]
 chunkSize :: Int
 chunkSize = 64
 
-runPlay :: TVar [DB] -> TChan (IO ()) -> String -> String -> STM ()
-runPlay db jb n i = do
-  modifyTVar' db (Play n i:)
-  writeTChan  jb $ play db n
+runPlay :: TVar [DB] -> TChan (IO ()) -> String -> String -> Int -> STM ()
+runPlay db jb n i sr = do
+  modifyTVar' db (Play n i sr:)
+  writeTChan  jb $ play db n sr
 
-play :: TVar [DB] -> String -> IO ()
-play db n = withCreateProcess aplay $ \ihM ohM ehM _ -> case (ihM,ohM,ehM) of
+play :: TVar [DB] -> String -> Int -> IO ()
+play db n sr = withCreateProcess (aplay sr) $ \ihM ohM ehM _ -> case (ihM,ohM,ehM) of
   (Just ih, Just oh, Just eh) -> race_ (ignore oh) $ race_ (ignore eh) $
     hSetBuffering ih NoBuffering >> hSetBinaryMode ih True >> loop ih
   _ -> throwIO $ DBErr $ n++ ": process misconfigured"
   where
     loop ih = join $ atomically $ readTVar db >>= \d -> case lookupDB n d of
-      Just (Play _ i) -> do
+      Just (Play _ i _) -> do
         samples <- readSamples d i
         return $ do
           either (throwIO . DBErr) (BS.hPutStr ih) $ denorm 16 $ map clip samples
           loop ih
       _ -> return $ return ()
 
-aplay :: CreateProcess
-aplay = (proc "aplay" args){std_in=CreatePipe,std_out=CreatePipe,std_err=CreatePipe}
+aplay :: Int -> CreateProcess
+aplay sr = (proc "aplay" args){std_in=CreatePipe,std_out=CreatePipe,std_err=CreatePipe}
   where
-    args = ["-t", "raw", "-f", "S16_LE", "-r", "44100", "-c", "1"]
+    args = ["-t", "raw", "-f", "S16_LE", "-r", show sr, "-c", "1"]
 
 ignore :: Handle -> IO a
 ignore h = forever $ void $ BSS.hGetSome h 4096
@@ -266,7 +266,7 @@ renderDB (Osc n s en _) = unwords["osc",n
       Sine sr a o f -> unwords["sine",show sr++"/s",show a++"x",show o++"r",show f++"hz"]
       Saw sr a o f -> unwords["saw",show sr++"/s",show a++"x",show o++"r",show f++"hz"]
   , if en then "on" else "off"]
-renderDB (Play n src) = unwords ["play",n,"in="++src]
+renderDB (Play n src sr) = unwords ["play",n,"in="++src,show sr++"/s"]
 renderDB (Mix n is _) = unwords ["mix",n,unwords["in="++i|i <- is]]
 renderDB (Split n i os) = unwords ["split",n,"in="++i,"out="++show (length os)]
 renderDB (Delay n i t _) = unwords ["delay",n,"in="++i,show t ++ " s"]
