@@ -18,18 +18,22 @@ import Paths_digiboss
 import System.IO
 import System.Process
 
-data DB = Osc String Osc Bool (TBQueue [Double]) | Play String String Int
+data DB
+  = -- | sample rate, amplitude, offset, frequency
+    Osc String Osc Double Double Double Double (TBQueue [Double]) | Play String String Int
   | Mix String [String] (TBQueue [Double]) | Split String String [TBQueue [Double]]
   | Delay String String Double (TBQueue [Double]) | Amp String String V (TBQueue [Double])
   | Wave FilePath (TBQueue [Double])
   deriving Eq
+
+data Osc = Sine | Saw deriving Eq
 
 -- | value either stream or constant
 data V = S String | C Double deriving Eq
 
 readLabel :: DB -> String
 readLabel db = case db of
-  Osc n _ _ _ -> n
+  Osc n _ _ _ _ _ _ -> n
   Play n _ _ -> n
   Mix n _ _ -> n
   Split n _ _ -> n
@@ -63,35 +67,34 @@ kybd db jb = hSetBuffering stdin LineBuffering >> hSetEcho stdin True >> loop
     loop = getLine >>= \l -> case words l of
       ["quit"] -> return ()
       ["tone", hz] -> join $ atomically $ do
-        runOsc db jb "s1" (Sine 44100 1 0 $ read hz) True
+        runOsc db jb "s1" Sine 44100 1 0 $ read hz
         runAmp db jb "a1" "s1" $ C 0.60
         runPlay db jb "p1" "a1" 44100
         return loop
       ["buzz", hz] -> join $ atomically $ do
-        runOsc db jb "b1" (Saw 44100 0.65 0 $ read hz) True
+        runOsc db jb "b1" Saw 44100 0.65 0 $ read hz
         runAmp db jb "a1" "b1" $ C 0.60
         runPlay db jb "p1" "a1" 44100
         return loop
       ["test"] -> join $ atomically $ do
-        runOsc db jb "s1" (Sine 44100 1 0 440) True
+        runOsc db jb "s1" Sine 44100 1 0 440
         runAmp db jb "a1" "s1" $ S "lfo"
         runPlay db jb "p1" "a1" 44100
-        runOsc db jb "lfo" (Sine 44100 1 0 0.5) True
+        runOsc db jb "lfo" Sine 44100 1 0 0.5
         return loop
       ["set",lbl,val] -> join $ atomically $ do
         modifyTVar' db $ modifyDB lbl $ \d -> case d of
-          Osc n (Sine sr a o _) en q -> Osc n (Sine sr a o $ read val) en q
-          Osc n (Saw sr a o _) en q -> Osc n (Saw sr a o $ read val) en q
+          Osc n s sr a o _ q -> Osc n s sr a o (read val) q
           Amp n i _ q -> Amp n i (C (read val)) q
           _ -> d
         return loop
       ["tog", lbl] -> do
         atomically $ modifyTVar' db $ modifyDB lbl $ \d -> case d of
-          Osc n s en q -> Osc n s (not en) q
+          Osc n s sr _ o f q -> Osc n s sr 0 o f q
           _ -> d
         loop
-      ["sine",lbl] -> atomically (runOsc db jb lbl (Sine 44100 1 0 440) False) >> loop
-      ["saw",lbl] -> atomically (runOsc db jb lbl (Saw 44100 1 0 440) False) >> loop
+      ["sine",lbl] -> atomically (runOsc db jb lbl Sine 44100 1 0 440) >> loop
+      ["saw",lbl] -> atomically (runOsc db jb lbl Saw 44100 1 0 440) >> loop
       ("mix":lbl:inp) -> atomically (runMix db jb lbl inp) >> loop
       ["play",lbl,inp,sr] -> atomically (runPlay db jb lbl inp $ read sr) >> loop
       ["split",lbl,inp,out] -> atomically (runSplit db jb lbl inp $ read out) >> loop
@@ -100,33 +103,23 @@ kybd db jb = hSetBuffering stdin LineBuffering >> hSetEcho stdin True >> loop
       ["wav",f] -> atomically (runWav db jb f) >> loop
       _ -> loop
 
-data Osc
-  = -- | sample rate, amplitude, offset, frequency
-    Sine Double Double Double Double
-  | -- | sample rate, amplitude, offset, frequency
-    Saw Double Double Double Double
-  deriving Eq
-
-runOsc :: TVar [DB] -> TChan (IO ()) -> String -> Osc -> Bool -> STM ()
-runOsc db jb n s en = do
-  t <- newTBQueue qlen
-  modifyTVar' db (Osc n s en t:)
+runOsc :: TVar [DB] -> TChan (IO ()) -> String -> Osc -> Double -> Double
+  -> Double -> Double -> STM ()
+runOsc db jb n s sr a o f = newTBQueue qlen >>= \q -> do
+  modifyTVar' db (Osc n s sr a o f q:)
   writeTChan jb $ osc db n
 
 osc :: TVar [DB] -> String -> IO ()
 osc db n = readTVarIO db >>= \d -> case lookupDB n d of
-  Just (Osc _ (Sine _ _ o _) _ _) -> go o
-  Just (Osc _ (Saw _ _ o _) _ _) -> go o
+  Just (Osc _ _ _ _ o _ _) -> go o
   _ -> return ()
   where
     go phi = join $ atomically $ readTVar db >>= \d -> case lookupDB n d of
-      Just (Osc _ s en q)
-        | en -> case s of
-          Sine sr a _ f -> let (phi', samples) = phaseAccum sr f phi $ \p -> a*sin(2*pi*p)
-            in writeTBQueue q samples $> go phi'
-          Saw sr a _ f -> let (phi', samples) = phaseAccum sr f phi $ \p -> a*(2*p-1)
-            in writeTBQueue q samples $> go phi'
-        | otherwise -> writeTBQueue q (replicate chunkSize 0) $> go phi
+      Just (Osc _ s sr a _ f q) ->
+        let (phi', samples) = phaseAccum sr f phi $ \p -> case s of
+              Sine -> a*sin(2*pi*p)
+              Saw  -> a*(2*p-1)
+        in writeTBQueue q samples $> go phi'
       _ -> return $ return ()
 
 phaseAccum :: Double -> Double -> Double -> (Double -> Double) -> (Double, [Double])
@@ -243,7 +236,7 @@ runWav db jb f = newTBQueue qlen >>= \q -> do
 
 readSamples :: [DB] -> String -> STM [Double]
 readSamples d n = case lookupDB n d of
-  Just (Osc _ _ _ iq) -> readChunk iq
+  Just (Osc _ _ _ _ _ _ iq) -> readChunk iq
   Just (Mix _ _ iq) -> readChunk iq
   Just (Split _ _ iqs) -> readChunk $ iqs !! read (snd $ splitLabel n)
   Just (Amp _ _ _ iq) -> readChunk iq
@@ -264,11 +257,11 @@ instance Show DBErr where
 instance Exception DBErr
 
 renderDB :: DB -> String
-renderDB (Osc n s en _) = unwords["osc",n
-  , case s of
-      Sine sr a o f -> unwords["sine",show sr++"/s",show a++"x",show o++"r",show f++"hz"]
-      Saw sr a o f -> unwords["saw",show sr++"/s",show a++"x",show o++"r",show f++"hz"]
-  , if en then "on" else "off"]
+renderDB (Osc n s sr a o f _) = unwords["osc",n, case s of
+      Sine -> "sine"
+      Saw -> "saw"
+  , show sr++"/s",show a++"x",show o++"r",show f++"hz"
+  ]
 renderDB (Play n src sr) = unwords ["play",n,"in="++src,show sr++"/s"]
 renderDB (Mix n is _) = unwords ["mix",n,unwords["in="++i|i <- is]]
 renderDB (Split n i os) = unwords ["split",n,"in="++i,"out="++show (length os)]
