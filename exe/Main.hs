@@ -17,7 +17,7 @@ main = do
     info (parser <**> simpleVersioner (showVersion version) <**> helper) $
     progDesc "DigiBoss realtime synthesizer"
   h <- atomically $ newDB j q s
-  race_ (ui h) (runDB h)
+  race_ (ui h) $ race_ (kybd h) $ runDB h
 
 parser :: Parser (Int,Natural,Int)
 parser = (,,)
@@ -55,3 +55,45 @@ renderDB (Wave f _) = unwords ["wav",f]
 
 clearScreen :: String
 clearScreen = "\x1b[2J\x1b[H"
+
+kybd :: DBH -> IO ()
+kybd h = hSetBuffering stdin LineBuffering >> hSetEcho stdin True >> loop
+  where
+    loop = getLine >>= \l -> case words l of
+      ["quit"] -> return ()
+      ["tone", hz] -> join $ atomically $ do
+        osc h "s1" Sine 44100 1 0 $ read hz
+        amp h "a1" "s1" $ C 0.60
+        play h "p1" "a1" 44100
+        return loop
+      ["buzz", hz] -> join $ atomically $ do
+        osc h "b1" Saw 44100 0.65 0 $ read hz
+        amp h "a1" "b1" $ C 0.60
+        play h "p1" "a1" 44100
+        return loop
+      ["test"] -> join $ atomically $ do
+        osc h "s1" Sine 44100 1 0 440
+        amp h "a1" "s1" $ S "lfo"
+        play h "p1" "a1" 44100
+        osc h "lfo" Sine 44100 1 0 0.5
+        return loop
+      ["set",lbl,val] -> join $ atomically $ do
+        modifyTVar' (db h) $ modifyDB lbl $ \d -> case d of
+          Osc n s sr a o _ q -> Osc n s sr a o (read val) q
+          Amp n i _ q -> Amp n i (C (read val)) q
+          _ -> d
+        return loop
+      ["tog", lbl] -> do
+        atomically $ modifyTVar' (db h) $ modifyDB lbl $ \d -> case d of
+          Osc n s sr _ o f q -> Osc n s sr 0 o f q
+          _ -> d
+        loop
+      ["sine",lbl] -> atomically (osc h lbl Sine 44100 1 0 440) >> loop
+      ["saw",lbl] -> atomically (osc h lbl Saw 44100 1 0 440) >> loop
+      ("mix":lbl:inp) -> atomically (mix h lbl inp) >> loop
+      ["play",lbl,inp,sr] -> atomically (play h lbl inp $ read sr) >> loop
+      ["split",lbl,inp,out] -> atomically (split h lbl inp $ read out) >> loop
+      ["amp",lbl,i,a] -> atomically (amp h lbl i $ C $ read a) >> loop
+      ["rm",lbl] -> atomically (modifyTVar' (db h) $ filter $ \d -> readLabel d /= lbl) >> loop
+      ["wav",f] -> atomically (wav h f) >> loop
+      _ -> loop

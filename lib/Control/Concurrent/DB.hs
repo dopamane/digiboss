@@ -1,4 +1,5 @@
-module Control.Concurrent.DB (DBH(..), DB(..), Osc(..),V(..), newDB, runDB) where
+module Control.Concurrent.DB (DBH(..), DB(..), Osc(..),V(..), newDB, runDB
+ ,osc,play,mix,split,amp,delay,wav, modifyDB, readLabel) where
 
 import Control.Concurrent.Async
 import Control.Concurrent.STM
@@ -59,58 +60,15 @@ modifyDB lFull f = map $ \d -> applyWhen (readLabel d == l) f d
     (l,_) = splitLabel lFull
 
 runDB :: DBH -> IO ()
-runDB h = race_ (kybd h) $ replicateConcurrently_ (conc h) $ forever $ join $
-  atomically $ readTChan $ jb h
+runDB h = replicateConcurrently_ (conc h) $ forever $ join $ atomically $ readTChan $ jb h
 
-kybd :: DBH -> IO ()
-kybd h = hSetBuffering stdin LineBuffering >> hSetEcho stdin True >> loop
-  where
-    loop = getLine >>= \l -> case words l of
-      ["quit"] -> return ()
-      ["tone", hz] -> join $ atomically $ do
-        runOsc h "s1" Sine 44100 1 0 $ read hz
-        runAmp h "a1" "s1" $ C 0.60
-        runPlay h "p1" "a1" 44100
-        return loop
-      ["buzz", hz] -> join $ atomically $ do
-        runOsc h "b1" Saw 44100 0.65 0 $ read hz
-        runAmp h "a1" "b1" $ C 0.60
-        runPlay h "p1" "a1" 44100
-        return loop
-      ["test"] -> join $ atomically $ do
-        runOsc h "s1" Sine 44100 1 0 440
-        runAmp h "a1" "s1" $ S "lfo"
-        runPlay h "p1" "a1" 44100
-        runOsc h "lfo" Sine 44100 1 0 0.5
-        return loop
-      ["set",lbl,val] -> join $ atomically $ do
-        modifyTVar' (db h) $ modifyDB lbl $ \d -> case d of
-          Osc n s sr a o _ q -> Osc n s sr a o (read val) q
-          Amp n i _ q -> Amp n i (C (read val)) q
-          _ -> d
-        return loop
-      ["tog", lbl] -> do
-        atomically $ modifyTVar' (db h) $ modifyDB lbl $ \d -> case d of
-          Osc n s sr _ o f q -> Osc n s sr 0 o f q
-          _ -> d
-        loop
-      ["sine",lbl] -> atomically (runOsc h lbl Sine 44100 1 0 440) >> loop
-      ["saw",lbl] -> atomically (runOsc h lbl Saw 44100 1 0 440) >> loop
-      ("mix":lbl:inp) -> atomically (runMix h lbl inp) >> loop
-      ["play",lbl,inp,sr] -> atomically (runPlay h lbl inp $ read sr) >> loop
-      ["split",lbl,inp,out] -> atomically (runSplit h lbl inp $ read out) >> loop
-      ["amp",lbl,i,a] -> atomically (runAmp h lbl i $ C $ read a) >> loop
-      ["rm",lbl] -> atomically (modifyTVar' (db h) $ filter $ \d -> readLabel d /= lbl) >> loop
-      ["wav",f] -> atomically (runWav h f) >> loop
-      _ -> loop
-
-runOsc :: DBH -> String -> Osc -> Double -> Double -> Double -> Double -> STM ()
-runOsc h n s sr a o f = newTBQueue (qlen h) >>= \q -> do
+osc :: DBH -> String -> Osc -> Double -> Double -> Double -> Double -> STM ()
+osc h n s sr a o f = newTBQueue (qlen h) >>= \q -> do
   modifyTVar' (db h) (Osc n s sr a o f q:)
-  writeTChan (jb h) $ osc h n
+  writeTChan (jb h) $ runOsc h n
 
-osc :: DBH -> String -> IO ()
-osc h n = readTVarIO (db h) >>= \d -> case lookupDB n d of
+runOsc :: DBH -> String -> IO ()
+runOsc h n = readTVarIO (db h) >>= \d -> case lookupDB n d of
   Just (Osc _ _ _ _ o _ _) -> go o
   _ -> return ()
   where
@@ -129,13 +87,13 @@ phaseAccum chunkSize sr f phi g = mapAccumL step phi [0..chunkSize - 1]
       where
         p' = p + f / sr
 
-runPlay :: DBH -> String -> String -> Int -> STM ()
-runPlay h n i sr = do
+play :: DBH -> String -> String -> Int -> STM ()
+play h n i sr = do
   modifyTVar' (db h) (Play n i sr:)
-  writeTChan  (jb h) $ play h n sr
+  writeTChan  (jb h) $ runPlay h n sr
 
-play :: DBH -> String -> Int -> IO ()
-play h n sr = withCreateProcess (aplay sr) $ \ihM ohM ehM _ -> case (ihM,ohM,ehM) of
+runPlay :: DBH -> String -> Int -> IO ()
+runPlay h n sr = withCreateProcess (aplay sr) $ \ihM ohM ehM _ -> case (ihM,ohM,ehM) of
   (Just ih, Just oh, Just eh) -> race_ (ignore oh) $ race_ (ignore eh) $
     hSetBuffering ih NoBuffering >> hSetBinaryMode ih True >> loop ih
   _ -> throwIO $ DBErr $ n++ ": process misconfigured"
@@ -162,8 +120,8 @@ clip d
   | d < -1 = -1
   | otherwise = d
 
-runMix :: DBH -> String -> [String] -> STM ()
-runMix h n is = do
+mix :: DBH -> String -> [String] -> STM ()
+mix h n is = do
   q <- newTBQueue $ qlen h
   modifyTVar' (db h) (Mix n is q:)
   writeTChan (jb h) loop
@@ -175,8 +133,8 @@ runMix h n is = do
         return loop
       _ -> return $ return ()
 
-runSplit :: DBH -> String -> String -> Int -> STM ()
-runSplit h n i os = do
+split :: DBH -> String -> String -> Int -> STM ()
+split h n i os = do
   qs <- replicateM os $ newTBQueue $ qlen h
   modifyTVar' (db h) (Split n i qs:)
   writeTChan (jb h) loop
@@ -187,8 +145,8 @@ runSplit h n i os = do
         mapM_ (`writeTBQueue` inp) qs $> loop
       _ -> return $ return ()
 
-runAmp :: DBH -> String -> String -> V -> STM ()
-runAmp h n i a = newTBQueue (qlen h) >>= \q -> do
+amp :: DBH -> String -> String -> V -> STM ()
+amp h n i a = newTBQueue (qlen h) >>= \q -> do
   modifyTVar' (db h) (Amp n i a q:)
   writeTChan (jb h) loop
   where
@@ -202,8 +160,8 @@ runAmp h n i a = newTBQueue (qlen h) >>= \q -> do
         return loop
       _ -> return $ return ()
 
-runDelay :: DBH -> String -> String -> Double -> STM ()
-runDelay h n i t = newTBQueue (qlen h) >>= \q -> do
+delay :: DBH -> String -> String -> Double -> STM ()
+delay h n i t = newTBQueue (qlen h) >>= \q -> do
   modifyTVar' (db h) (Delay n i t q:)
   b <- newTVar $ replicate (round $ t*44100) 0
   writeTChan (jb h) $ loop b
@@ -217,8 +175,8 @@ runDelay h n i t = newTBQueue (qlen h) >>= \q -> do
         return $ loop b
       _ -> return $ return ()
 
-runWav :: DBH -> FilePath -> STM ()
-runWav h f = newTBQueue (qlen h) >>= \q -> do
+wav :: DBH -> FilePath -> STM ()
+wav h f = newTBQueue (qlen h) >>= \q -> do
   modifyTVar' (db h) (Wave f q:)
   writeTChan (jb h) $ BS.readFile f >>= \bs -> case toWav $ runGet getRap bs of
     Left err -> throwIO $ DBErr $ "runWav: " ++ err
