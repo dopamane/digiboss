@@ -11,7 +11,7 @@ main = do
   j <- customExecParser (prefs $ showHelpOnError <> showHelpOnEmpty) $
     info (parser <**> simpleVersioner (showVersion version) <**> helper) $
     progDesc "DigiBoss realtime synthesizer"
-  runDB =<< atomically (newDB j 64)
+  runDB =<< atomically (newDB j 64 64)
 
 type CLI = Int
 

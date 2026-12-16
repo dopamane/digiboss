@@ -19,10 +19,10 @@ import Paths_digiboss
 import System.IO
 import System.Process
 
-data DBH = DBH{conc::Int,qlen::Natural,db::TVar [DB],jb::TChan (IO ())}
+data DBH = DBH{conc::Int,qlen::Natural,csiz::Int,db::TVar [DB],jb::TChan (IO ())}
 
-newDB :: Int -> Natural -> STM DBH
-newDB c q = DBH c q <$> newTVar [] <*> newTChan
+newDB :: Int -> Natural -> Int -> STM DBH
+newDB c q s = DBH c q s <$> newTVar [] <*> newTChan
 
 data DB
   = -- | sample rate, amplitude, offset, frequency
@@ -38,7 +38,7 @@ data Osc = Sine | Saw deriving Eq
 data V = S String | C Double deriving Eq
 
 readLabel :: DB -> String
-readLabel db = case db of
+readLabel d = case d of
   Osc n _ _ _ _ _ _ -> n
   Play n _ _ -> n
   Mix n _ _ -> n
@@ -109,14 +109,14 @@ kybd h = hSetBuffering stdin LineBuffering >> hSetEcho stdin True >> loop
 runOsc :: DBH -> String -> Osc -> Double -> Double -> Double -> Double -> STM ()
 runOsc h n s sr a o f = newTBQueue (qlen h) >>= \q -> do
   modifyTVar' (db h) (Osc n s sr a o f q:)
-  writeTChan (jb h) $ osc (db h) n
+  writeTChan (jb h) $ osc h n
 
-osc :: TVar [DB] -> String -> IO ()
-osc db n = readTVarIO db >>= \d -> case lookupDB n d of
+osc :: DBH -> String -> IO ()
+osc h n = readTVarIO (db h) >>= \d -> case lookupDB n d of
   Just (Osc _ _ _ _ o _ _) -> go o
   _ -> return ()
   where
-    go phi = join $ atomically $ readTVar db >>= \d -> case lookupDB n d of
+    go phi = join $ atomically $ readTVar (db h) >>= \d -> case lookupDB n d of
       Just (Osc _ s sr a _ f q) ->
         let (phi', samples) = phaseAccum sr f phi $ \p -> case s of
               Sine -> a*sin(2*pi*p)
@@ -137,15 +137,15 @@ chunkSize = 64
 runPlay :: DBH -> String -> String -> Int -> STM ()
 runPlay h n i sr = do
   modifyTVar' (db h) (Play n i sr:)
-  writeTChan  (jb h) $ play (db h) n sr
+  writeTChan  (jb h) $ play h n sr
 
-play :: TVar [DB] -> String -> Int -> IO ()
-play db n sr = withCreateProcess (aplay sr) $ \ihM ohM ehM _ -> case (ihM,ohM,ehM) of
+play :: DBH -> String -> Int -> IO ()
+play h n sr = withCreateProcess (aplay sr) $ \ihM ohM ehM _ -> case (ihM,ohM,ehM) of
   (Just ih, Just oh, Just eh) -> race_ (ignore oh) $ race_ (ignore eh) $
     hSetBuffering ih NoBuffering >> hSetBinaryMode ih True >> loop ih
   _ -> throwIO $ DBErr $ n++ ": process misconfigured"
   where
-    loop ih = join $ atomically $ readTVar db >>= \d -> case lookupDB n d of
+    loop ih = join $ atomically $ readTVar (db h) >>= \d -> case lookupDB n d of
       Just (Play _ i _) -> do
         samples <- readSamples d i
         return $ do
