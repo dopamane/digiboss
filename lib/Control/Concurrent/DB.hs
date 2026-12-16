@@ -1,4 +1,4 @@
-module Control.Concurrent.DB (DB(..), V(..), runDB) where
+module Control.Concurrent.DB (DBH(..), DB(..), Osc(..),V(..), newDB, runDB) where
 
 import Control.Concurrent.Async
 import Control.Concurrent.STM
@@ -14,9 +14,15 @@ import Data.Maybe
 import Data.Rap
 import Data.Version
 import Data.Wav
+import Numeric.Natural
 import Paths_digiboss
 import System.IO
 import System.Process
+
+data DBH = DBH{conc::Int,qlen::Natural,db::TVar [DB],jb::TChan (IO ())}
+
+newDB :: Int -> Natural -> STM DBH
+newDB c q = DBH c q <$> newTVar [] <*> newTChan
 
 data DB
   = -- | sample rate, amplitude, offset, frequency
@@ -54,60 +60,56 @@ modifyDB lFull f = map $ \d -> applyWhen (readLabel d == l) f d
   where
     (l,_) = splitLabel lFull
 
-runDB :: Int -> IO ()
-runDB j = do
-  db <- newTVarIO []
-  jb <- newTChanIO
-  race_ (ui db) $ race_ (kybd db jb) $
-    replicateConcurrently_ j $ forever $ join $ atomically $ readTChan jb
+runDB :: DBH -> IO ()
+runDB h = race_ (ui h) $ race_ (kybd h) $
+  replicateConcurrently_ (conc h) $ forever $ join $ atomically $ readTChan $ jb h
 
-kybd :: TVar [DB] -> TChan (IO ()) -> IO ()
-kybd db jb = hSetBuffering stdin LineBuffering >> hSetEcho stdin True >> loop
+kybd :: DBH -> IO ()
+kybd h = hSetBuffering stdin LineBuffering >> hSetEcho stdin True >> loop
   where
     loop = getLine >>= \l -> case words l of
       ["quit"] -> return ()
       ["tone", hz] -> join $ atomically $ do
-        runOsc db jb "s1" Sine 44100 1 0 $ read hz
-        runAmp db jb "a1" "s1" $ C 0.60
-        runPlay db jb "p1" "a1" 44100
+        runOsc h "s1" Sine 44100 1 0 $ read hz
+        runAmp h "a1" "s1" $ C 0.60
+        runPlay h "p1" "a1" 44100
         return loop
       ["buzz", hz] -> join $ atomically $ do
-        runOsc db jb "b1" Saw 44100 0.65 0 $ read hz
-        runAmp db jb "a1" "b1" $ C 0.60
-        runPlay db jb "p1" "a1" 44100
+        runOsc h "b1" Saw 44100 0.65 0 $ read hz
+        runAmp h "a1" "b1" $ C 0.60
+        runPlay h "p1" "a1" 44100
         return loop
       ["test"] -> join $ atomically $ do
-        runOsc db jb "s1" Sine 44100 1 0 440
-        runAmp db jb "a1" "s1" $ S "lfo"
-        runPlay db jb "p1" "a1" 44100
-        runOsc db jb "lfo" Sine 44100 1 0 0.5
+        runOsc h "s1" Sine 44100 1 0 440
+        runAmp h "a1" "s1" $ S "lfo"
+        runPlay h "p1" "a1" 44100
+        runOsc h "lfo" Sine 44100 1 0 0.5
         return loop
       ["set",lbl,val] -> join $ atomically $ do
-        modifyTVar' db $ modifyDB lbl $ \d -> case d of
+        modifyTVar' (db h) $ modifyDB lbl $ \d -> case d of
           Osc n s sr a o _ q -> Osc n s sr a o (read val) q
           Amp n i _ q -> Amp n i (C (read val)) q
           _ -> d
         return loop
       ["tog", lbl] -> do
-        atomically $ modifyTVar' db $ modifyDB lbl $ \d -> case d of
+        atomically $ modifyTVar' (db h) $ modifyDB lbl $ \d -> case d of
           Osc n s sr _ o f q -> Osc n s sr 0 o f q
           _ -> d
         loop
-      ["sine",lbl] -> atomically (runOsc db jb lbl Sine 44100 1 0 440) >> loop
-      ["saw",lbl] -> atomically (runOsc db jb lbl Saw 44100 1 0 440) >> loop
-      ("mix":lbl:inp) -> atomically (runMix db jb lbl inp) >> loop
-      ["play",lbl,inp,sr] -> atomically (runPlay db jb lbl inp $ read sr) >> loop
-      ["split",lbl,inp,out] -> atomically (runSplit db jb lbl inp $ read out) >> loop
-      ["amp",lbl,i,a] -> atomically (runAmp db jb lbl i $ C $ read a) >> loop
-      ["rm",lbl] -> atomically (modifyTVar' db $ filter $ \d -> readLabel d /= lbl) >> loop
-      ["wav",f] -> atomically (runWav db jb f) >> loop
+      ["sine",lbl] -> atomically (runOsc h lbl Sine 44100 1 0 440) >> loop
+      ["saw",lbl] -> atomically (runOsc h lbl Saw 44100 1 0 440) >> loop
+      ("mix":lbl:inp) -> atomically (runMix h lbl inp) >> loop
+      ["play",lbl,inp,sr] -> atomically (runPlay h lbl inp $ read sr) >> loop
+      ["split",lbl,inp,out] -> atomically (runSplit h lbl inp $ read out) >> loop
+      ["amp",lbl,i,a] -> atomically (runAmp h lbl i $ C $ read a) >> loop
+      ["rm",lbl] -> atomically (modifyTVar' (db h) $ filter $ \d -> readLabel d /= lbl) >> loop
+      ["wav",f] -> atomically (runWav h f) >> loop
       _ -> loop
 
-runOsc :: TVar [DB] -> TChan (IO ()) -> String -> Osc -> Double -> Double
-  -> Double -> Double -> STM ()
-runOsc db jb n s sr a o f = newTBQueue qlen >>= \q -> do
-  modifyTVar' db (Osc n s sr a o f q:)
-  writeTChan jb $ osc db n
+runOsc :: DBH -> String -> Osc -> Double -> Double -> Double -> Double -> STM ()
+runOsc h n s sr a o f = newTBQueue (qlen h) >>= \q -> do
+  modifyTVar' (db h) (Osc n s sr a o f q:)
+  writeTChan (jb h) $ osc (db h) n
 
 osc :: TVar [DB] -> String -> IO ()
 osc db n = readTVarIO db >>= \d -> case lookupDB n d of
@@ -132,10 +134,10 @@ phaseAccum sr f phi g = mapAccumL step phi [0..chunkSize - 1]
 chunkSize :: Int
 chunkSize = 64
 
-runPlay :: TVar [DB] -> TChan (IO ()) -> String -> String -> Int -> STM ()
-runPlay db jb n i sr = do
-  modifyTVar' db (Play n i sr:)
-  writeTChan  jb $ play db n sr
+runPlay :: DBH -> String -> String -> Int -> STM ()
+runPlay h n i sr = do
+  modifyTVar' (db h) (Play n i sr:)
+  writeTChan  (jb h) $ play (db h) n sr
 
 play :: TVar [DB] -> String -> Int -> IO ()
 play db n sr = withCreateProcess (aplay sr) $ \ihM ohM ehM _ -> case (ihM,ohM,ehM) of
@@ -165,53 +167,53 @@ clip d
   | d < -1 = -1
   | otherwise = d
 
-runMix :: TVar [DB] -> TChan (IO ()) -> String -> [String] -> STM ()
-runMix db jb n is = do
-  q <- newTBQueue qlen
-  modifyTVar' db (Mix n is q:)
-  writeTChan jb loop
+runMix :: DBH -> String -> [String] -> STM ()
+runMix h n is = do
+  q <- newTBQueue $ qlen h
+  modifyTVar' (db h) (Mix n is q:)
+  writeTChan (jb h) loop
   where
-    loop = join $ atomically $ readTVar db >>= \d -> case lookupDB n d of
+    loop = join $ atomically $ readTVar (db h) >>= \d -> case lookupDB n d of
       Just (Mix _ is' q) -> do
         ins <- mapM (readSamples d) is'
         writeTBQueue q $ map sum $ transpose ins
         return loop
       _ -> return $ return ()
 
-runSplit :: TVar [DB] -> TChan (IO ()) -> String -> String -> Int -> STM ()
-runSplit db jb n i os = do
-  qs <- replicateM os $ newTBQueue qlen
-  modifyTVar' db (Split n i qs:)
-  writeTChan  jb loop
+runSplit :: DBH -> String -> String -> Int -> STM ()
+runSplit h n i os = do
+  qs <- replicateM os $ newTBQueue $ qlen h
+  modifyTVar' (db h) (Split n i qs:)
+  writeTChan (jb h) loop
   where
-    loop = join $ atomically $ readTVar db >>= \d -> case lookupDB n d of
+    loop = join $ atomically $ readTVar (db h) >>= \d -> case lookupDB n d of
       Just (Split _ i' qs) -> do
         inp <- readSamples d i'
         mapM_ (`writeTBQueue` inp) qs $> loop
       _ -> return $ return ()
 
-runAmp :: TVar [DB] -> TChan (IO ()) -> String -> String -> V -> STM ()
-runAmp db jb n i a = newTBQueue qlen >>= \q -> do
-  modifyTVar' db (Amp n i a q:)
-  writeTChan jb loop
+runAmp :: DBH -> String -> String -> V -> STM ()
+runAmp h n i a = newTBQueue (qlen h) >>= \q -> do
+  modifyTVar' (db h) (Amp n i a q:)
+  writeTChan (jb h) loop
   where
-    loop = join $ atomically $ readTVar db >>= \d -> case lookupDB n d of
+    loop = join $ atomically $ readTVar (db h) >>= \d -> case lookupDB n d of
       Just (Amp _ i' v q) -> do
         is <- readSamples d i'
         gs <- case v of
-          C c' -> return $ replicate qlen c'
+          C c' -> return $ replicate (fromIntegral $ qlen h) c'
           S s' -> readSamples d s'
         writeTBQueue q $ zipWith (*) is gs
         return loop
       _ -> return $ return ()
 
-runDelay :: TVar [DB] -> TChan (IO ()) -> String -> String -> Double -> STM ()
-runDelay db jb n i t = newTBQueue qlen >>= \q -> do
-  modifyTVar' db (Delay n i t q:)
+runDelay :: DBH -> String -> String -> Double -> STM ()
+runDelay h n i t = newTBQueue (qlen h) >>= \q -> do
+  modifyTVar' (db h) (Delay n i t q:)
   b <- newTVar $ replicate (round $ t*44100) 0
-  writeTChan jb $ loop b
+  writeTChan (jb h) $ loop b
   where
-    loop b = join $ atomically $ readTVar db >>= \d -> case lookupDB n d of
+    loop b = join $ atomically $ readTVar (db h) >>= \d -> case lookupDB n d of
       Just (Delay _ i' _ q) -> do
         samples <- readSamples d i'
         (samples', rest) <- splitAt chunkSize <$> readTVar b
@@ -220,15 +222,15 @@ runDelay db jb n i t = newTBQueue qlen >>= \q -> do
         return $ loop b
       _ -> return $ return ()
 
-runWav :: TVar [DB] -> TChan (IO ()) -> FilePath -> STM ()
-runWav db jb f = newTBQueue qlen >>= \q -> do
-  modifyTVar' db (Wave f q:)
-  writeTChan jb $ BS.readFile f >>= \bs -> case toWav $ runGet getRap bs of
+runWav :: DBH -> FilePath -> STM ()
+runWav h f = newTBQueue (qlen h) >>= \q -> do
+  modifyTVar' (db h) (Wave f q:)
+  writeTChan (jb h) $ BS.readFile f >>= \bs -> case toWav $ runGet getRap bs of
     Left err -> throwIO $ DBErr $ "runWav: " ++ err
     Right (Wav [_, Aud io]) -> loop $ cycle io
     Right _ -> throwIO $ DBErr $ "runWav: malformed wav: " ++ f
   where
-    loop w = join $ atomically $ readTVar db >>= \d -> case lookupDB f d of
+    loop w = join $ atomically $ readTVar (db h) >>= \d -> case lookupDB f d of
       Just (Wave _ q) -> do
         let (samples, rest) = splitAt chunkSize w
         writeTBQueue q samples $> loop rest
@@ -246,9 +248,6 @@ readSamples d n = case lookupDB n d of
   Nothing -> return $ replicate chunkSize 0
   where
     readChunk = fmap (fromMaybe $ replicate chunkSize 0) . tryReadTBQueue
-
-qlen :: Num a => a
-qlen = 64
 
 newtype DBErr = DBErr String
   deriving Eq
@@ -271,12 +270,12 @@ renderDB (Amp n i g _) = unwords ["amp",n,"in="++i, case g of
   S s -> "g="++s]
 renderDB (Wave f _) = unwords ["wav",f]
 
-ui :: TVar [DB] -> IO ()
-ui db = hSetBuffering stdout NoBuffering >> readTVarIO db >>= loop
+ui :: DBH -> IO ()
+ui h = hSetBuffering stdout NoBuffering >> readTVarIO (db h) >>= loop
   where
     loop d = do
       putStr clearScreen >> putStr (display d)
-      join $ atomically $ readTVar db >>= \d' -> check (d /= d') $> loop d'
+      join $ atomically $ readTVar (db h) >>= \d' -> check (d /= d') $> loop d'
 
 display :: [DB] -> String
 display d = unlines ["Digi₿0$$ v" ++ showVersion version, unlines $ renderDB <$> d] ++ "₿> "

@@ -40,7 +40,8 @@ executable db
   build-depends:
     base < 5,
     digiboss,
-    optparse-applicative
+    optparse-applicative,
+    stm
 
 test-suite test
   default-language: Haskell2010
