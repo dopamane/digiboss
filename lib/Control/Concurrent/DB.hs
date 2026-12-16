@@ -118,21 +118,18 @@ osc h n = readTVarIO (db h) >>= \d -> case lookupDB n d of
   where
     go phi = join $ atomically $ readTVar (db h) >>= \d -> case lookupDB n d of
       Just (Osc _ s sr a _ f q) ->
-        let (phi', samples) = phaseAccum sr f phi $ \p -> case s of
+        let (phi', samples) = phaseAccum (csiz h) sr f phi $ \p -> case s of
               Sine -> a*sin(2*pi*p)
               Saw  -> a*(2*p-1)
         in writeTBQueue q samples $> go phi'
       _ -> return $ return ()
 
-phaseAccum :: Double -> Double -> Double -> (Double -> Double) -> (Double, [Double])
-phaseAccum sr f phi g = mapAccumL step phi [0..chunkSize - 1]
+phaseAccum :: Int -> Double -> Double -> Double -> (Double -> Double) -> (Double, [Double])
+phaseAccum chunkSize sr f phi g = mapAccumL step phi [0..chunkSize - 1]
   where
     step p _ = (if p' >= 1 then p'-1 else p', g p)
       where
         p' = p + f / sr
-
-chunkSize :: Int
-chunkSize = 64
 
 runPlay :: DBH -> String -> String -> Int -> STM ()
 runPlay h n i sr = do
@@ -147,7 +144,7 @@ play h n sr = withCreateProcess (aplay sr) $ \ihM ohM ehM _ -> case (ihM,ohM,ehM
   where
     loop ih = join $ atomically $ readTVar (db h) >>= \d -> case lookupDB n d of
       Just (Play _ i _) -> do
-        samples <- readSamples d i
+        samples <- readSamples h d i
         return $ do
           either (throwIO . DBErr) (BS.hPutStr ih) $ denorm 16 $ map clip samples
           loop ih
@@ -175,7 +172,7 @@ runMix h n is = do
   where
     loop = join $ atomically $ readTVar (db h) >>= \d -> case lookupDB n d of
       Just (Mix _ is' q) -> do
-        ins <- mapM (readSamples d) is'
+        ins <- mapM (readSamples h d) is'
         writeTBQueue q $ map sum $ transpose ins
         return loop
       _ -> return $ return ()
@@ -188,7 +185,7 @@ runSplit h n i os = do
   where
     loop = join $ atomically $ readTVar (db h) >>= \d -> case lookupDB n d of
       Just (Split _ i' qs) -> do
-        inp <- readSamples d i'
+        inp <- readSamples h d i'
         mapM_ (`writeTBQueue` inp) qs $> loop
       _ -> return $ return ()
 
@@ -199,10 +196,10 @@ runAmp h n i a = newTBQueue (qlen h) >>= \q -> do
   where
     loop = join $ atomically $ readTVar (db h) >>= \d -> case lookupDB n d of
       Just (Amp _ i' v q) -> do
-        is <- readSamples d i'
+        is <- readSamples h d i'
         gs <- case v of
           C c' -> return $ replicate (fromIntegral $ qlen h) c'
-          S s' -> readSamples d s'
+          S s' -> readSamples h d s'
         writeTBQueue q $ zipWith (*) is gs
         return loop
       _ -> return $ return ()
@@ -215,8 +212,8 @@ runDelay h n i t = newTBQueue (qlen h) >>= \q -> do
   where
     loop b = join $ atomically $ readTVar (db h) >>= \d -> case lookupDB n d of
       Just (Delay _ i' _ q) -> do
-        samples <- readSamples d i'
-        (samples', rest) <- splitAt chunkSize <$> readTVar b
+        samples <- readSamples h d i'
+        (samples', rest) <- splitAt (csiz h) <$> readTVar b
         writeTBQueue q samples'
         writeTVar b $ rest ++ samples
         return $ loop b
@@ -232,22 +229,22 @@ runWav h f = newTBQueue (qlen h) >>= \q -> do
   where
     loop w = join $ atomically $ readTVar (db h) >>= \d -> case lookupDB f d of
       Just (Wave _ q) -> do
-        let (samples, rest) = splitAt chunkSize w
+        let (samples, rest) = splitAt (csiz h) w
         writeTBQueue q samples $> loop rest
       _ -> return $ return ()
 
-readSamples :: [DB] -> String -> STM [Double]
-readSamples d n = case lookupDB n d of
+readSamples :: DBH -> [DB] -> String -> STM [Double]
+readSamples h d n = case lookupDB n d of
   Just (Osc _ _ _ _ _ _ iq) -> readChunk iq
   Just (Mix _ _ iq) -> readChunk iq
   Just (Split _ _ iqs) -> readChunk $ iqs !! read (snd $ splitLabel n)
   Just (Amp _ _ _ iq) -> readChunk iq
-  Just Play{} -> return $ replicate chunkSize 0
+  Just Play{} -> return $ replicate (csiz h) 0
   Just (Delay _ _ _ iq) -> readChunk iq
   Just (Wave _ iq) -> readChunk iq
-  Nothing -> return $ replicate chunkSize 0
+  Nothing -> return $ replicate (csiz h) 0
   where
-    readChunk = fmap (fromMaybe $ replicate chunkSize 0) . tryReadTBQueue
+    readChunk = fmap (fromMaybe $ replicate (csiz h) 0) . tryReadTBQueue
 
 newtype DBErr = DBErr String
   deriving Eq
