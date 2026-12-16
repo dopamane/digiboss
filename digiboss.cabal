@@ -17,8 +17,6 @@ library
   default-language: Haskell2010
   ghc-options:      -Wall -O2
   hs-source-dirs:   lib
-  other-modules:    Paths_digiboss
-  autogen-modules:  Paths_digiboss
   exposed-modules:  Control.Concurrent.DB
   build-depends:
     async,
@@ -38,6 +36,7 @@ executable db
   autogen-modules:  Paths_digiboss
   main-is:          Main.hs
   build-depends:
+    async,
     base < 5,
     digiboss,
     optparse-applicative,

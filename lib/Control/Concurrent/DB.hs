@@ -12,10 +12,8 @@ import Data.Functor
 import Data.List
 import Data.Maybe
 import Data.Rap
-import Data.Version
 import Data.Wav
 import Numeric.Natural
-import Paths_digiboss
 import System.IO
 import System.Process
 
@@ -61,8 +59,8 @@ modifyDB lFull f = map $ \d -> applyWhen (readLabel d == l) f d
     (l,_) = splitLabel lFull
 
 runDB :: DBH -> IO ()
-runDB h = race_ (ui h) $ race_ (kybd h) $
-  replicateConcurrently_ (conc h) $ forever $ join $ atomically $ readTChan $ jb h
+runDB h = race_ (kybd h) $ replicateConcurrently_ (conc h) $ forever $ join $
+  atomically $ readTChan $ jb h
 
 kybd :: DBH -> IO ()
 kybd h = hSetBuffering stdin LineBuffering >> hSetEcho stdin True >> loop
@@ -251,31 +249,3 @@ newtype DBErr = DBErr String
 instance Show DBErr where
   show (DBErr s) = "digiboss: " ++ s
 instance Exception DBErr
-
-renderDB :: DB -> String
-renderDB (Osc n s sr a o f _) = unwords["osc",n, case s of
-      Sine -> "sine"
-      Saw -> "saw"
-  , show sr++"/s",show a++"x",show o++"r",show f++"hz"
-  ]
-renderDB (Play n src sr) = unwords ["play",n,"in="++src,show sr++"/s"]
-renderDB (Mix n is _) = unwords ["mix",n,unwords["in="++i|i <- is]]
-renderDB (Split n i os) = unwords ["split",n,"in="++i,"out="++show (length os)]
-renderDB (Delay n i t _) = unwords ["delay",n,"in="++i,show t ++ " s"]
-renderDB (Amp n i g _) = unwords ["amp",n,"in="++i, case g of
-  C c -> show c ++ "x"
-  S s -> "g="++s]
-renderDB (Wave f _) = unwords ["wav",f]
-
-ui :: DBH -> IO ()
-ui h = hSetBuffering stdout NoBuffering >> readTVarIO (db h) >>= loop
-  where
-    loop d = do
-      putStr clearScreen >> putStr (display d)
-      join $ atomically $ readTVar (db h) >>= \d' -> check (d /= d') $> loop d'
-
-display :: [DB] -> String
-display d = unlines ["Digi₿0$$ v" ++ showVersion version, unlines $ renderDB <$> d] ++ "₿> "
-
-clearScreen :: String
-clearScreen = "\x1b[2J\x1b[H"
