@@ -69,10 +69,11 @@ sig h n s = newTBQueue (qlen h) >>= \q -> do
   modifyTVar' (db h) (Sig n s q:)
   writeTChan (jb h) $ loop s
   where
-    loop [] = return ()
     loop ds = join $ atomically $ readTVar (db h) >>= \d -> case lookupDB n d of
-      Just (Sig _ _ q) -> let (samples,rest) = splitAt (csiz h) ds
-        in writeTBQueue q samples $> loop rest
+      Just (Sig _ _ q) -> do
+        let (samples,rest) = splitAt (csiz h) ds
+            samples' = take (csiz h) $ samples ++ replicate (csiz h) 0
+        writeTBQueue q samples' $> loop rest
       _ -> return $ return ()
 
 osc :: DBH -> String -> Osc -> Double -> Double -> Double -> Double -> STM ()
