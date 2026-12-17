@@ -39,6 +39,7 @@ display :: [DB] -> String
 display d = unlines ["Digi₿0$$ v" ++ showVersion version, unlines $ renderDB <$> d] ++ "₿> "
 
 renderDB :: DB -> String
+renderDB (Sig n _ _) = "sig " ++ n
 renderDB (Osc n s sr a o f _) = unwords["osc",n, case s of
       Sine -> "sine"
       Saw -> "saw"

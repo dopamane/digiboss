@@ -1,5 +1,5 @@
 module Control.Concurrent.DB (DBH(..), DB(..), Osc(..),V(..), newDB, runDB
- ,osc,play,mix,split,amp,delay,wav, modifyDB, readLabel) where
+ ,sig,osc,play,mix,split,amp,delay,wav, modifyDB, readLabel) where
 
 import Control.Concurrent.Async
 import Control.Concurrent.STM
@@ -24,7 +24,8 @@ newDB :: Int -> Natural -> Int -> STM DBH
 newDB c q s = DBH c q s <$> newTVar [] <*> newTChan
 
 data DB
-  = -- | sample rate, amplitude, offset, frequency
+  = Sig String [Double] (TBQueue [Double])
+  | -- | sample rate, amplitude, offset, frequency
     Osc String Osc Double Double Double Double (TBQueue [Double]) | Play String String Int
   | Mix String [String] (TBQueue [Double]) | Split String String [TBQueue [Double]]
   | Delay String String Double (TBQueue [Double]) | Amp String String V (TBQueue [Double])
@@ -38,6 +39,7 @@ data V = S String | C Double deriving Eq
 
 readLabel :: DB -> String
 readLabel d = case d of
+  Sig n _ _ -> n
   Osc n _ _ _ _ _ _ -> n
   Play n _ _ -> n
   Mix n _ _ -> n
@@ -61,6 +63,17 @@ modifyDB lFull f = map $ \d -> applyWhen (readLabel d == l) f d
 
 runDB :: DBH -> IO ()
 runDB h = replicateConcurrently_ (conc h) $ forever $ join $ atomically $ readTChan $ jb h
+
+sig :: DBH -> String -> [Double] -> STM ()
+sig h n s = newTBQueue (qlen h) >>= \q -> do
+  modifyTVar' (db h) (Sig n s q:)
+  writeTChan (jb h) $ loop s
+  where
+    loop [] = return ()
+    loop ds = join $ atomically $ readTVar (db h) >>= \d -> case lookupDB n d of
+      Just (Sig _ _ q) -> let (samples,rest) = splitAt (csiz h) ds
+        in writeTBQueue q samples $> loop rest
+      _ -> return $ return ()
 
 osc :: DBH -> String -> Osc -> Double -> Double -> Double -> Double -> STM ()
 osc h n s sr a o f = newTBQueue (qlen h) >>= \q -> do
@@ -191,6 +204,7 @@ wav h f = newTBQueue (qlen h) >>= \q -> do
 
 readSamples :: DBH -> [DB] -> String -> STM [Double]
 readSamples h d n = case lookupDB n d of
+  Just (Sig _ _ iq) -> readChunk iq
   Just (Osc _ _ _ _ _ _ iq) -> readChunk iq
   Just (Mix _ _ iq) -> readChunk iq
   Just (Split _ _ iqs) -> readChunk $ iqs !! read (snd $ splitLabel n)
