@@ -26,7 +26,7 @@ newDB c q s = DBH c q s <$> newTVar [] <*> newTChan
 data DB
   = Sig String [Double] (TBQueue [Double])
   | -- | sample rate, amplitude, offset, frequency
-    Osc String Osc Double Double Double Double (TBQueue [Double]) | Play String String Int
+    Osc String Osc Double Double Double V (TBQueue [Double]) | Play String String Int
   | Mix String [String] (TBQueue [Double]) | Split String String [TBQueue [Double]]
   | Delay String String Double (TBQueue [Double]) | Amp String String V (TBQueue [Double])
   | Wave FilePath (TBQueue [Double])
@@ -67,7 +67,7 @@ runDB h = replicateConcurrently_ (conc h) $ forever $ join $ atomically $ readTC
 sig :: DBH -> String -> [Double] -> STM ()
 sig h n s = newTBQueue (qlen h) >>= \q -> do
   modifyTVar' (db h) (Sig n s q:)
-  writeTChan (jb h) $ loop s
+  writeTChan (jb h) $ loop $ cycle s
   where
     loop ds = join $ atomically $ readTVar (db h) >>= \d -> case lookupDB n d of
       Just (Sig _ _ q) -> do
@@ -76,7 +76,7 @@ sig h n s = newTBQueue (qlen h) >>= \q -> do
         writeTBQueue q samples' $> loop rest
       _ -> return $ return ()
 
-osc :: DBH -> String -> Osc -> Double -> Double -> Double -> Double -> STM ()
+osc :: DBH -> String -> Osc -> Double -> Double -> Double -> V -> STM ()
 osc h n s sr a o f = newTBQueue (qlen h) >>= \q -> do
   modifyTVar' (db h) (Osc n s sr a o f q:)
   writeTChan (jb h) $ runOsc h n
@@ -87,17 +87,20 @@ runOsc h n = readTVarIO (db h) >>= \d -> case lookupDB n d of
   _ -> return ()
   where
     go phi = join $ atomically $ readTVar (db h) >>= \d -> case lookupDB n d of
-      Just (Osc _ s sr a _ f q) ->
-        let (phi', samples) = phaseAccum (csiz h) sr f phi $ \p -> case s of
+      Just (Osc _ s sr a _ f q) -> do
+        fs <- case f of
+          C c  -> return $ replicate (csiz h) c
+          S s' -> readSamples h d s'
+        let (phi', samples) = phaseAccum sr fs phi $ \p -> case s of
               Sine -> a*sin(2*pi*p)
               Saw  -> a*(2*p-1)
-        in writeTBQueue q samples $> go phi'
+        writeTBQueue q samples $> go phi'
       _ -> return $ return ()
 
-phaseAccum :: Int -> Double -> Double -> Double -> (Double -> Double) -> (Double, [Double])
-phaseAccum chunkSize sr f phi g = mapAccumL step phi [0..chunkSize - 1]
+phaseAccum :: Double -> [Double] -> Double -> (Double -> Double) -> (Double, [Double])
+phaseAccum sr fs phi g = mapAccumL step phi fs
   where
-    step p _ = (if p' >= 1 then p'-1 else p', g p)
+    step p f = (if p' >= 1 then p'-1 else p', g p)
       where
         p' = p + f / sr
 

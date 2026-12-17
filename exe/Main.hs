@@ -43,7 +43,9 @@ renderDB (Sig n _ _) = "sig " ++ n
 renderDB (Osc n s sr a o f _) = unwords["osc",n, case s of
       Sine -> "sine"
       Saw -> "saw"
-  , show sr++"/s",show a++"x",show o++"r",show f++"hz"
+  , show sr++"/s",show a++"x",show o++"r",case f of
+    C c -> show c++"hz"
+    S s' -> "f="++s'
   ]
 renderDB (Play n src sr) = unwords ["play",n,"in="++src,show sr++"/s"]
 renderDB (Mix n is _) = unwords ["mix",n,unwords["in="++i|i <- is]]
@@ -63,24 +65,25 @@ kybd h = hSetBuffering stdin LineBuffering >> hSetEcho stdin True >> loop
     loop = getLine >>= \l -> case words l of
       ["quit"] -> return ()
       ["tone", hz] -> join $ atomically $ do
-        osc h "s1" Sine 44100 1 0 $ read hz
+        osc h "s1" Sine 44100 1 0 $ C $ read hz
         amp h "a1" "s1" $ C 0.60
         play h "p1" "a1" 44100
         return loop
       ["buzz", hz] -> join $ atomically $ do
-        osc h "b1" Saw 44100 0.65 0 $ read hz
+        osc h "b1" Saw 44100 0.65 0 $ C $ read hz
         amp h "a1" "b1" $ C 0.60
         play h "p1" "a1" 44100
         return loop
       ["test"] -> join $ atomically $ do
-        osc h "s1" Sine 44100 1 0 440
-        amp h "a1" "s1" $ S "lfo"
+        osc h "s1" Sine 44100 1 0 $ S "swp"
+        amp h "a1" "s1" $ C 0.65
         play h "p1" "a1" 44100
-        osc h "lfo" Sine 44100 1 0 0.5
+        let sweep = take 88200 $ iterate (*(5/3)**(1/88200)) 300
+        sig h "swp" sweep
         return loop
       ["set",lbl,val] -> join $ atomically $ do
         modifyTVar' (db h) $ modifyDB lbl $ \d -> case d of
-          Osc n s sr a o _ q -> Osc n s sr a o (read val) q
+          Osc n s sr a o _ q -> Osc n s sr a o (C $ read val) q
           Amp n i _ q -> Amp n i (C (read val)) q
           _ -> d
         return loop
@@ -89,8 +92,8 @@ kybd h = hSetBuffering stdin LineBuffering >> hSetEcho stdin True >> loop
           Osc n s sr _ o f q -> Osc n s sr 0 o f q
           _ -> d
         loop
-      ["sine",lbl] -> atomically (osc h lbl Sine 44100 1 0 440) >> loop
-      ["saw",lbl] -> atomically (osc h lbl Saw 44100 1 0 440) >> loop
+      ["sine",lbl] -> atomically (osc h lbl Sine 44100 1 0 $ C 440) >> loop
+      ["saw",lbl] -> atomically (osc h lbl Saw 44100 1 0 $ C 440) >> loop
       ("mix":lbl:inp) -> atomically (mix h lbl inp) >> loop
       ["play",lbl,inp,sr] -> atomically (play h lbl inp $ read sr) >> loop
       ["split",lbl,inp,out] -> atomically (split h lbl inp $ read out) >> loop
