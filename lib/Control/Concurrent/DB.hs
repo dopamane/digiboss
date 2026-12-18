@@ -70,7 +70,7 @@ runDB h = replicateConcurrently_ (conc h) $ forever $ join $ atomically $ readTC
 sig :: DBH -> String -> [Double] -> STM ()
 sig h n s = newTBQueue (qlen h) >>= \q -> do
   modifyTVar' (db h) (Sig n s q:)
-  writeTChan (jb h) $ loop $ cycle s
+  writeTChan (jb h) $ loop s
   where
     loop ds = join $ atomically $ readTVar (db h) >>= \d -> case lookupDB n d of
       Just (Sig _ _ q) -> do
@@ -221,13 +221,14 @@ wav h f = newTBQueue (qlen h) >>= \q -> do
   modifyTVar' (db h) (Wave f q:)
   writeTChan (jb h) $ BS.readFile f >>= \bs -> case toWav $ runGet getRap bs of
     Left err -> throwIO $ DBErr $ "runWav: " ++ err
-    Right (Wav [_, Aud io]) -> loop $ cycle io
+    Right (Wav [_, Aud io]) -> loop io
     Right _ -> throwIO $ DBErr $ "runWav: malformed wav: " ++ f
   where
     loop w = join $ atomically $ readTVar (db h) >>= \d -> case lookupDB f d of
       Just (Wave _ q) -> do
         let (samples, rest) = splitAt (csiz h) w
-        writeTBQueue q samples $> loop rest
+            samples' = take (csiz h) $ samples ++ replicate (csiz h) 0
+        writeTBQueue q samples' $> loop rest
       _ -> return $ return ()
 
 readSamples :: DBH -> [DB] -> String -> STM [Double]

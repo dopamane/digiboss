@@ -77,6 +77,14 @@ kybd h = hSetBuffering stdin LineBuffering >> hSetEcho stdin True >> loop
         amp h "a1" "b1" $ C 0.60
         play h "p1" "a1" 44100
         return loop
+      ["echo",f,g] -> join $ atomically $ do
+        wav h f
+        mix h "mixer" [f,"amp"]
+        delay h "delay" "mixer" 22050 10 $ C 3
+        split h "split" "delay" 2
+        amp h "amp" "split-1" $ C $ read g
+        play h "play" "split-0" 22050
+        return loop
       ["test"] -> join $ atomically $ do
         osc h "s1" Sine 44100 1 0 $ C 440
         delay h "d1" "s1" 44100 2 $ S "swp"
