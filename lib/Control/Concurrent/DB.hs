@@ -1,6 +1,6 @@
 module Control.Concurrent.DB (DBH(..), DB(..), Osc(..),V(..), newDB, runDB
  ,sig,osc,play,mix,split,amp,delay,wav,input,output
- ,readLabel,splitLabel,lookupDB,modifyDB,DBErr(..)) where
+ ,readLabel,splitLabel,lookupDB,modifyDB,readSamples,DBErr(..)) where
 
 import Control.Concurrent.Async
 import Control.Concurrent.STM
@@ -205,13 +205,13 @@ delay h n i sr md t = newTBQueue (qlen h) >>= \q -> do
   writeTChan (jb h) $ loop $ ring $ round $ md*sr
   where
     loop buf = join $ atomically $ readTVar (db h) >>= \d -> case lookupDB n d of
-      Just (Delay _ i' sr' _ t' q) -> do
+      Just (Delay _ i' sr' md' t' q) -> do
         samples <- readSamples h d i'
         ts <- case t' of
           C c' -> return $ replicate (csiz h) c'
           S s' -> readSamples h d s'
-        let (buf', samples') = mapAccumL (stepRing $ round $ md*sr') buf $
-                                 zip (map (round.(*sr)) ts) samples
+        let (buf', samples') = mapAccumL (stepRing $ round $ md'*sr') buf $
+                                 zip (map (round.(*sr')) ts) samples
         writeTBQueue q samples' $> loop buf'
       _ -> return $ return ()
 

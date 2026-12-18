@@ -61,6 +61,8 @@ renderDB (Amp n i g _) = unwords ["amp",n,"in="++i, case g of
   C c -> show c ++ "x"
   S s -> "g="++s]
 renderDB (Wave f _) = unwords ["wav",f]
+renderDB (Input n _ _) = unwords ["input",n]
+renderDB (Output n o _) = unwords ["output",n,o]
 
 clearScreen :: String
 clearScreen = "\x1b[2J\x1b[H"
