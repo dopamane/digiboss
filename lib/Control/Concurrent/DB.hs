@@ -1,5 +1,5 @@
 module Control.Concurrent.DB (DBH(..), DB(..), Osc(..),V(..), newDB, runDB
- ,sig,osc,play,mix,split,amp,delay,wav,input
+ ,sig,osc,play,mix,split,amp,delay,wav,input,output
  ,readLabel,splitLabel,lookupDB,modifyDB,DBErr(..)) where
 
 import Control.Concurrent.Async
@@ -257,6 +257,15 @@ input h n io = newTBQueue (qlen h) >>= \q -> do
         case norm 16 sbs' of
           Left err -> throwSTM $ DBErr $ unwords ["input:",n++":","norm:",err]
           Right samples -> writeTBQueue q samples $> loop rest
+      _ -> return $ return ()
+
+output :: DBH -> String -> String -> Handle -> STM ()
+output h n i o = modifyTVar' (db h) (Output n i o:) >> writeTChan (jb h) loop
+  where
+    loop = join $ atomically $ readTVar (db h) >>= \d -> case lookupDB n d of
+      Just (Output _ i' o') -> readSamples h d i' >>= \samples -> case denorm 16 samples of
+        Left err -> throwSTM $ DBErr $ unwords ["output:",n++":","denorm:",err]
+        Right bs -> return $ BS.hPut o' bs >> loop
       _ -> return $ return ()
 
 readSamples :: DBH -> [DB] -> String -> STM [Double]
