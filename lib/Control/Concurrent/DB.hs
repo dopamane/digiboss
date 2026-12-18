@@ -207,7 +207,13 @@ delay h n i sr md t = newTBQueue (qlen h) >>= \q -> do
 type Ring = (Seq Double, Int)
 
 stepRing :: Int -> Ring -> (Int,Double) -> (Ring, Double)
-stepRing cap (b,w) (d,a) = ((S.update w a b,w+1`mod`cap), S.index b $ w - d)
+stepRing cap (b,w) (d,a) = ((b',(w+1)`mod`cap), S.index b' r)
+  where
+    b' = S.update w a b
+    r | i < 0 = i + cap
+      | otherwise = i
+      where
+        i = w - d
 
 wav :: DBH -> FilePath -> STM ()
 wav h f = newTBQueue (qlen h) >>= \q -> do
