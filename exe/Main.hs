@@ -89,12 +89,9 @@ kybd h = hSetBuffering stdin LineBuffering >> hSetEcho stdin True >> loop
         play h "play" "split-0" 22050
         return loop
       ["test"] -> join $ atomically $ do
-        osc h "s1" Sine 44100 1 0 $ C 440
-        delay h "d1" "s1" 44100 2 $ S "swp"
-        amp h "a1" "d1" $ C 0.65
+        osc h "s1" (Square $ C 0.5) 44100 1 0 $ C 200
+        amp h "a1" "s1" $ C 0.65
         play h "p1" "a1" 44100
-        let sweep = take 44100 $ iterate (subtract (1/44100)) 1
-        sig h "swp" sweep
         return loop
       ["set",lbl,val] -> join $ atomically $ do
         modifyTVar' (db h) $ modifyDB lbl $ \d -> case d of

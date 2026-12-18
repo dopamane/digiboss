@@ -94,16 +94,23 @@ runOsc h n = readTVarIO (db h) >>= \d -> case lookupDB n d of
         fs <- case f of
           C c  -> return $ replicate (csiz h) c
           S s' -> readSamples h d s'
-        let (phi', samples) = phaseAccum sr fs phi $ \p -> case s of
+        ds <- case s of
+          Square (C c) -> return $ replicate (csiz h) c
+          Square (S s') -> readSamples h d s'
+          _ -> return $ replicate (csiz h) 0
+        let (phi', samples) = phaseAccum sr fs ds phi $ \p dty -> case s of
               Sine -> a*sin(2*pi*p)
               Saw  -> a*(2*p-1)
+              Square _ | p < dty -> 1
+                       | otherwise -> -1
         writeTBQueue q samples $> go phi'
       _ -> return $ return ()
 
-phaseAccum :: Double -> [Double] -> Double -> (Double -> Double) -> (Double, [Double])
-phaseAccum sr fs phi g = mapAccumL step phi fs
+phaseAccum :: Double -> [Double] -> [Double] -> Double -> (Double -> Double -> Double)
+  -> (Double, [Double])
+phaseAccum sr fs ds phi g = mapAccumL step phi $ zip fs ds
   where
-    step p f = (if p' >= 1 then p'-1 else p', g p)
+    step p (f,d) = (if p' >= 1 then p'-1 else p', g p d)
       where
         p' = p + f / sr
 
