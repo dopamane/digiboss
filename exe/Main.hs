@@ -43,6 +43,9 @@ renderDB (Sig n _ _) = "sig " ++ n
 renderDB (Osc n s sr a o f _) = unwords["osc",n, case s of
       Sine -> "sine"
       Saw -> "saw"
+      Square d -> "square " ++ case d of
+        C c -> show (c*100)++"%"
+        S s' -> "duty="++s'
   , show sr++"/s",show a++"x",show o++"r",case f of
     C c -> show c++"hz"
     S s' -> "f="++s'

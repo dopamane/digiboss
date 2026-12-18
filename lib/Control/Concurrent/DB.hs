@@ -35,7 +35,7 @@ data DB
   | Wave FilePath (TBQueue [Double])
   deriving Eq
 
-data Osc = Sine | Saw deriving Eq
+data Osc = Sine | Saw | Square V deriving Eq
 
 -- | value either stream or constant
 data V = S String | C Double deriving Eq
