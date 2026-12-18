@@ -189,7 +189,7 @@ delay :: DBH
   -> STM ()
 delay h n i sr md t = newTBQueue (qlen h) >>= \q -> do
   modifyTVar' (db h) (Delay n i sr md t q:)
-  writeTChan (jb h) $ loop $ S.replicate (round $ md*sr) 0
+  writeTChan (jb h) $ loop $ ring $ round $ md*sr
   where
     loop buf = join $ atomically $ readTVar (db h) >>= \d -> case lookupDB n d of
       Just (Delay _ i' sr' _ t' q) -> do
@@ -197,14 +197,15 @@ delay h n i sr md t = newTBQueue (qlen h) >>= \q -> do
         ts <- case t' of
           C c' -> return $ replicate (csiz h) c'
           S s' -> readSamples h d s'
-        let (buf', samples') = mapAccumL (go sr') buf $ zip ts samples
+        let (buf', samples') = mapAccumL (stepRing $ round $ md*sr') buf $
+                                 zip (map (round.(*sr)) ts) samples
         writeTBQueue q samples' $> loop buf'
       _ -> return $ return ()
-      where
-        go sr' b (d,s) = let sb = s S.<| b
-          in (S.take (S.length sb - 1) sb, S.index sb $ round $ sr'*d)
 
 type Ring = (Seq Double, Int)
+
+ring :: Int -> Ring
+ring cap = (S.replicate cap 0,0)
 
 stepRing :: Int -> Ring -> (Int,Double) -> (Ring, Double)
 stepRing cap (b,w) (d,a) = ((b',(w+1)`mod`cap), S.index b' r)
