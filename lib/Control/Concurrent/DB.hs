@@ -13,6 +13,7 @@ import Data.Functor
 import Data.List
 import Data.Maybe
 import Data.Rap
+import Data.Sequence (Seq)
 import qualified Data.Sequence as S
 import Data.Wav
 import Numeric.Natural
@@ -202,6 +203,11 @@ delay h n i sr md t = newTBQueue (qlen h) >>= \q -> do
       where
         go sr' b (d,s) = let sb = s S.<| b
           in (S.take (S.length sb - 1) sb, S.index sb $ round $ sr'*d)
+
+type Ring = (Seq Double, Int)
+
+stepRing :: Int -> Ring -> (Int,Double) -> (Ring, Double)
+stepRing cap (b,w) (d,a) = ((S.update w a b,w+1`mod`cap), S.index b $ w - d)
 
 wav :: DBH -> FilePath -> STM ()
 wav h f = newTBQueue (qlen h) >>= \q -> do
