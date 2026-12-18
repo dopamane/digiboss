@@ -1,5 +1,6 @@
 module Control.Concurrent.DB (DBH(..), DB(..), Osc(..),V(..), newDB, runDB
- ,sig,osc,play,mix,split,amp,delay,wav, modifyDB, readLabel) where
+ ,sig,osc,play,mix,split,amp,delay,wav
+ ,readLabel,splitLabel,lookupDB,modifyDB,DBErr(..)) where
 
 import Control.Concurrent.Async
 import Control.Concurrent.STM
@@ -67,6 +68,7 @@ modifyDB lFull f = map $ \d -> applyWhen (readLabel d == l) f d
 runDB :: DBH -> IO ()
 runDB h = replicateConcurrently_ (conc h) $ forever $ join $ atomically $ readTChan $ jb h
 
+-- | name,samples
 sig :: DBH -> String -> [Double] -> STM ()
 sig h n s = newTBQueue (qlen h) >>= \q -> do
   modifyTVar' (db h) (Sig n s q:)
@@ -79,6 +81,7 @@ sig h n s = newTBQueue (qlen h) >>= \q -> do
         writeTBQueue q samples' $> loop rest
       _ -> return $ return ()
 
+-- | name,type,sample rate,amplitude,offset,frequency
 osc :: DBH -> String -> Osc -> Double -> Double -> Double -> V -> STM ()
 osc h n s sr a o f = newTBQueue (qlen h) >>= \q -> do
   modifyTVar' (db h) (Osc n s sr a o f q:)
@@ -101,8 +104,8 @@ runOsc h n = readTVarIO (db h) >>= \d -> case lookupDB n d of
         let (phi', samples) = phaseAccum sr fs ds phi $ \p dty -> case s of
               Sine -> a*sin(2*pi*p)
               Saw  -> a*(2*p-1)
-              Square _ | p < dty -> 1
-                       | otherwise -> -1
+              Square _ | p < dty -> a
+                       | otherwise -> -a
         writeTBQueue q samples $> go phi'
       _ -> return $ return ()
 
@@ -114,6 +117,7 @@ phaseAccum sr fs ds phi g = mapAccumL step phi $ zip fs ds
       where
         p' = p + f / sr
 
+-- | name,input,sample rate
 play :: DBH -> String -> String -> Int -> STM ()
 play h n i sr = do
   modifyTVar' (db h) (Play n i sr:)
@@ -123,13 +127,14 @@ runPlay :: DBH -> String -> Int -> IO ()
 runPlay h n sr = withCreateProcess (aplay sr) $ \ihM ohM ehM _ -> case (ihM,ohM,ehM) of
   (Just ih, Just oh, Just eh) -> race_ (ignore oh) $ race_ (ignore eh) $
     hSetBuffering ih NoBuffering >> hSetBinaryMode ih True >> loop ih
-  _ -> throwIO $ DBErr $ n++ ": process misconfigured"
+  _ -> throwIO $ DBErr $ "runPlay: " ++n++ ": process misconfigured"
   where
     loop ih = join $ atomically $ readTVar (db h) >>= \d -> case lookupDB n d of
       Just (Play _ i _) -> do
         samples <- readSamples h d i
         return $ do
-          either (throwIO . DBErr) (BS.hPutStr ih) $ denorm 16 $ map clip samples
+          either (throwIO . DBErr . (unwords ["runPlay:",n++":"]++)) (BS.hPutStr ih) $
+            denorm 16 $ map clip samples
           loop ih
       _ -> return $ return ()
 
@@ -147,6 +152,7 @@ clip d
   | d < -1 = -1
   | otherwise = d
 
+-- | name,inputs
 mix :: DBH -> String -> [String] -> STM ()
 mix h n is = do
   q <- newTBQueue $ qlen h
@@ -160,6 +166,7 @@ mix h n is = do
         return loop
       _ -> return $ return ()
 
+-- | name,input,count
 split :: DBH -> String -> String -> Int -> STM ()
 split h n i os = do
   qs <- replicateM os $ newTBQueue $ qlen h
@@ -172,6 +179,7 @@ split h n i os = do
         mapM_ (`writeTBQueue` inp) qs $> loop
       _ -> return $ return ()
 
+-- | name,input,gain
 amp :: DBH -> String -> String -> V -> STM ()
 amp h n i a = newTBQueue (qlen h) >>= \q -> do
   modifyTVar' (db h) (Amp n i a q:)
@@ -187,13 +195,8 @@ amp h n i a = newTBQueue (qlen h) >>= \q -> do
         return loop
       _ -> return $ return ()
 
-delay :: DBH
-  -> String -- ^ name
-  -> String -- ^ input
-  -> Double -- ^ sample rate
-  -> Double -- ^ max delay
-  -> V -- ^ delay
-  -> STM ()
+-- | name,input,sample rate,max delay,delay
+delay :: DBH -> String -> String -> Double -> Double -> V -> STM ()
 delay h n i sr md t = newTBQueue (qlen h) >>= \q -> do
   modifyTVar' (db h) (Delay n i sr md t q:)
   writeTChan (jb h) $ loop $ ring $ round $ md*sr
@@ -227,9 +230,9 @@ wav :: DBH -> FilePath -> STM ()
 wav h f = newTBQueue (qlen h) >>= \q -> do
   modifyTVar' (db h) (Wave f q:)
   writeTChan (jb h) $ BS.readFile f >>= \bs -> case toWav $ runGet getRap bs of
-    Left err -> throwIO $ DBErr $ "runWav: " ++ err
+    Left err -> throwIO $ DBErr $ unwords ["runWav:",f++":","decode error:",err]
     Right (Wav [_, Aud io]) -> loop io
-    Right _ -> throwIO $ DBErr $ "runWav: malformed wav: " ++ f
+    Right _ -> throwIO $ DBErr $ "runWav: unsupported format: " ++ f
   where
     loop w = join $ atomically $ readTVar (db h) >>= \d -> case lookupDB f d of
       Just (Wave _ q) -> do
