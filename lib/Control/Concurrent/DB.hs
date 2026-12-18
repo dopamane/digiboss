@@ -1,5 +1,5 @@
 module Control.Concurrent.DB (DBH(..), DB(..), Osc(..),V(..), newDB, runDB
- ,sig,osc,play,mix,split,amp,delay,wav
+ ,sig,osc,play,mix,split,amp,delay,wav,input
  ,readLabel,splitLabel,lookupDB,modifyDB,DBErr(..)) where
 
 import Control.Concurrent.Async
@@ -34,6 +34,7 @@ data DB
   | -- | name, input, sample rate, max delay, delay
     Delay String String Double Double V (TBQueue [Double]) | Amp String String V (TBQueue [Double])
   | Wave FilePath (TBQueue [Double])
+  | Input String Handle (TBQueue [Double]) | Output String String Handle
   deriving Eq
 
 data Osc = Sine | Saw | Square V deriving Eq
@@ -51,6 +52,8 @@ readLabel d = case d of
   Delay n _ _ _ _ _ -> n
   Amp n _ _ _ -> n
   Wave n _ -> n
+  Input n _ _ -> n
+  Output n _ _ -> n
 
 splitLabel :: String -> (String,String)
 splitLabel = fmap (drop 1) . span (/= '-')
@@ -241,6 +244,21 @@ wav h f = newTBQueue (qlen h) >>= \q -> do
         writeTBQueue q samples' $> loop rest
       _ -> return $ return ()
 
+input :: DBH -> String -> Handle -> STM ()
+input h n io = newTBQueue (qlen h) >>= \q -> do
+  modifyTVar' (db h) (Input n io q:)
+  writeTChan (jb h) $ loop =<< BS.hGetContents io
+  where
+    loop bs = join $ atomically $ readTVar (db h) >>= \d -> case lookupDB n d of
+      Just (Input _ _ q) -> do
+        let bsLen = fromIntegral $ csiz h * 2
+            (sbs, rest) = BS.splitAt bsLen bs
+            sbs' = BS.take bsLen $ sbs <> BS.replicate bsLen 0x00
+        case norm 16 sbs' of
+          Left err -> throwSTM $ DBErr $ unwords ["input:",n++":","norm:",err]
+          Right samples -> writeTBQueue q samples $> loop rest
+      _ -> return $ return ()
+
 readSamples :: DBH -> [DB] -> String -> STM [Double]
 readSamples h d n = case lookupDB n d of
   Just (Sig _ _ iq) -> readChunk iq
@@ -251,6 +269,8 @@ readSamples h d n = case lookupDB n d of
   Just Play{} -> return $ replicate (csiz h) 0
   Just (Delay _ _ _ _ _ iq) -> readChunk iq
   Just (Wave _ iq) -> readChunk iq
+  Just (Input _ _ iq) -> readChunk iq
+  Just Output{} -> return $ replicate (csiz h) 0
   Nothing -> return $ replicate (csiz h) 0
   where
     readChunk = fmap (fromMaybe $ replicate (csiz h) 0) . tryReadTBQueue
