@@ -13,6 +13,7 @@ import Data.Functor
 import Data.List
 import Data.Maybe
 import Data.Rap
+import qualified Data.Sequence as S
 import Data.Wav
 import Numeric.Natural
 import System.IO
@@ -28,7 +29,8 @@ data DB
   | -- | sample rate, amplitude, offset, frequency
     Osc String Osc Double Double Double V (TBQueue [Double]) | Play String String Int
   | Mix String [String] (TBQueue [Double]) | Split String String [TBQueue [Double]]
-  | Delay String String Double (TBQueue [Double]) | Amp String String V (TBQueue [Double])
+  | -- | name, input, sample rate, max delay, delay
+    Delay String String Double Double V (TBQueue [Double]) | Amp String String V (TBQueue [Double])
   | Wave FilePath (TBQueue [Double])
   deriving Eq
 
@@ -44,7 +46,7 @@ readLabel d = case d of
   Play n _ _ -> n
   Mix n _ _ -> n
   Split n _ _ -> n
-  Delay n _ _ _ -> n
+  Delay n _ _ _ _ _ -> n
   Amp n _ _ _ -> n
   Wave n _ -> n
 
@@ -171,26 +173,35 @@ amp h n i a = newTBQueue (qlen h) >>= \q -> do
       Just (Amp _ i' v q) -> do
         is <- readSamples h d i'
         gs <- case v of
-          C c' -> return $ replicate (fromIntegral $ qlen h) c'
+          C c' -> return $ replicate (csiz h) c'
           S s' -> readSamples h d s'
         writeTBQueue q $ zipWith (*) is gs
         return loop
       _ -> return $ return ()
 
-delay :: DBH -> String -> String -> Double -> STM ()
-delay h n i t = newTBQueue (qlen h) >>= \q -> do
-  modifyTVar' (db h) (Delay n i t q:)
-  b <- newTVar $ replicate (round $ t*44100) 0
-  writeTChan (jb h) $ loop b
+delay :: DBH
+  -> String -- ^ name
+  -> String -- ^ input
+  -> Double -- ^ sample rate
+  -> Double -- ^ max delay
+  -> V -- ^ delay
+  -> STM ()
+delay h n i sr md t = newTBQueue (qlen h) >>= \q -> do
+  modifyTVar' (db h) (Delay n i sr md t q:)
+  writeTChan (jb h) $ loop $ S.replicate (round $ md*sr) 0
   where
-    loop b = join $ atomically $ readTVar (db h) >>= \d -> case lookupDB n d of
-      Just (Delay _ i' _ q) -> do
+    loop buf = join $ atomically $ readTVar (db h) >>= \d -> case lookupDB n d of
+      Just (Delay _ i' sr' _ t' q) -> do
         samples <- readSamples h d i'
-        (samples', rest) <- splitAt (csiz h) <$> readTVar b
-        writeTBQueue q samples'
-        writeTVar b $ rest ++ samples
-        return $ loop b
+        ts <- case t' of
+          C c' -> return $ replicate (csiz h) c'
+          S s' -> readSamples h d s'
+        let (buf', samples') = mapAccumL (go sr') buf $ zip ts samples
+        writeTBQueue q samples' $> loop buf'
       _ -> return $ return ()
+      where
+        go sr' b (d,s) = let sb = s S.<| b
+          in (S.take (S.length sb - 1) sb, S.index sb $ round $ sr'*d)
 
 wav :: DBH -> FilePath -> STM ()
 wav h f = newTBQueue (qlen h) >>= \q -> do
@@ -214,7 +225,7 @@ readSamples h d n = case lookupDB n d of
   Just (Split _ _ iqs) -> readChunk $ iqs !! read (snd $ splitLabel n)
   Just (Amp _ _ _ iq) -> readChunk iq
   Just Play{} -> return $ replicate (csiz h) 0
-  Just (Delay _ _ _ iq) -> readChunk iq
+  Just (Delay _ _ _ _ _ iq) -> readChunk iq
   Just (Wave _ iq) -> readChunk iq
   Nothing -> return $ replicate (csiz h) 0
   where

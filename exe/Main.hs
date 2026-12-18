@@ -50,7 +50,10 @@ renderDB (Osc n s sr a o f _) = unwords["osc",n, case s of
 renderDB (Play n src sr) = unwords ["play",n,"in="++src,show sr++"/s"]
 renderDB (Mix n is _) = unwords ["mix",n,unwords["in="++i|i <- is]]
 renderDB (Split n i os) = unwords ["split",n,"in="++i,"out="++show (length os)]
-renderDB (Delay n i t _) = unwords ["delay",n,"in="++i,show t ++ " s"]
+renderDB (Delay n i sr md t _) = unwords ["delay",n,"in="++i,show sr++"/s"
+  ,"max="++show md ++ "s",case t of
+    C c' -> show c' ++ "s"
+    S s' -> "del="++s']
 renderDB (Amp n i g _) = unwords ["amp",n,"in="++i, case g of
   C c -> show c ++ "x"
   S s -> "g="++s]
@@ -75,10 +78,11 @@ kybd h = hSetBuffering stdin LineBuffering >> hSetEcho stdin True >> loop
         play h "p1" "a1" 44100
         return loop
       ["test"] -> join $ atomically $ do
-        osc h "s1" Sine 44100 1 0 $ S "swp"
-        amp h "a1" "s1" $ C 0.65
+        osc h "s1" Sine 44100 1 0 $ C 440
+        delay h "d1" "s1" 44100 2 $ S "swp"
+        amp h "a1" "d1" $ C 0.65
         play h "p1" "a1" 44100
-        let sweep = take 88200 $ iterate (*(5/3)**(1/88200)) 300
+        let sweep = take 44100 $ iterate (subtract (1/44100)) 1
         sig h "swp" sweep
         return loop
       ["set",lbl,val] -> join $ atomically $ do
