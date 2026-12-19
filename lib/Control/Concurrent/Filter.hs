@@ -24,7 +24,7 @@ ladder h n i sr fc = do
   case fc of
     C c' -> osc h (name "g") Sine sr c' 0.25 $ C 0
     S s' -> amp h (name "g") s' $ C $ (2*pi)/sr
-  amp h (name "amp") (name "mix") $ S $ name "g"
+  amp h (name "amp") (name "m1") $ S $ name "g"
   mix h (name "m2") [name "amp", name "split-0"]
   split h (name "out") (name "m2") 2
   delay h (name "delay") (name "out-1") sr (1/sr) $ C $ 1/sr
