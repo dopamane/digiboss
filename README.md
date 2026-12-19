@@ -1,4 +1,4 @@
-# Digi₿0$$
+# DigiB0$$
 realtime synth
 
 dev
