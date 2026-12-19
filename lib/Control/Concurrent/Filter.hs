@@ -1,7 +1,37 @@
-module Control.Concurrent.Filter (Biquad(..),biquad) where
+module Control.Concurrent.Filter (moog,ladder,Biquad(..),biquad) where
 
 import Control.Concurrent.DB
 import Control.Concurrent.STM
+
+-- | name, input, sample rate, freq cutoff, resonance
+moog :: DBH -> String -> String -> Double -> V -> V -> STM ()
+moog h n i sr fc k = do
+  mix h (name "mix") [i, name "inv"]
+  ladder h (name "stage1") (name "mix") sr fc
+  ladder h (name "stage2") (name "stage1out-0") sr fc
+  ladder h (name "stage3") (name "stage2out-0") sr fc
+  ladder h (name "stage4") (name "stage3out-0") sr fc
+  split h (name "out") (name "stage4out-0") 2
+  delay h (name "delay") (name "out-1") sr (1/sr) $ C $ 1/sr
+  amp h (name "amp") (name "delay") k
+  amp h (name "inv") (name "amp") $ C (-1)
+  where
+    name = (n++)
+
+ladder :: DBH -> String -> String -> Double -> V -> STM ()
+ladder h n i sr fc = do
+  mix h (name "m1") [i, name "inv"]
+  case fc of
+    C c' -> osc h (name "g") Sine 1 c' 0.25 $ C 0
+    S s' -> amp h (name "g") s' $ C $ (2*pi)/sr
+  amp h (name "amp") (name "mix") $ S $ name "g"
+  mix h (name "m2") [name "amp", name "split-0"]
+  split h (name "out") (name "m2") 2
+  delay h (name "delay") (name "out-1") sr (1/sr) $ C $ 1/sr
+  split h (name "split") (name "delay") 2
+  amp h (name "inv") (name "split-1") $ C (-1)
+  where
+    name = (n++)
 
 data Biquad=Biquad{a1::V,a2::V,b0::V,b1::V,b2::V}
 
@@ -27,20 +57,5 @@ biquad h n sr bq = do
   delay h (name "d3") (name "d2split-1") sr (1/sr) $ C $ 1/sr
   amp h (name "a2") (name "d3") (a2 bq)
   amp h (name "na2") (name "a2") $ C (-1)
-  where
-    name = (n++)
-
-ladder :: DBH -> String -> Double -> V -> STM ()
-ladder h n sr fc = do
-  mix h (name "m1") [name "in", name "inv"]
-  case fc of
-    C c' -> osc h (name "g") Sine 1 c' 0.25 $ C 0
-    S s' -> amp h (name "g") s' $ C $ (2*pi)/sr
-  amp h (name "amp") (name "mix") $ S $ name "g"
-  mix h (name "m2") [name "amp", name "split-0"]
-  split h (name "out") (name "m2") 2
-  delay h (name "delay") (name "out-1") sr (1/sr) $ C $ 1/sr
-  split h (name "split") (name "delay") 2
-  amp h (name "inv") (name "split-1") $ C (-1)
   where
     name = (n++)
