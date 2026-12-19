@@ -5,5 +5,6 @@ dev
 
 ```
 cabal build
+cabal haddock
 cabal run db
 ```
