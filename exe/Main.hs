@@ -2,6 +2,7 @@ module Main (main) where
 
 import Control.Concurrent.Async
 import Control.Concurrent.DB
+import Control.Concurrent.Filter
 import Control.Concurrent.STM
 import Control.Monad
 import Data.Functor
@@ -91,9 +92,10 @@ kybd h = hSetBuffering stdin LineBuffering >> hSetEcho stdin True >> loop
         play h "play" "split-0" 22050
         return loop
       ["test"] -> join $ atomically $ do
-        osc h "s1" (Square $ C 0.5) 44100 1 0 $ C 200
+        osc h "s1" Saw 44100 1 0 $ C 200
         amp h "a1" "s1" $ C 0.65
-        play h "p1" "a1" 44100
+        moog h "moog" "a1" 44100 (C 100) (C 0)
+        play h "p1" "moogout-0" 44100
         return loop
       ["set",lbl,val] -> join $ atomically $ do
         modifyTVar' (db h) $ modifyDB lbl $ \d -> case d of
