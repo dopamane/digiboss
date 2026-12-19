@@ -33,6 +33,13 @@ ladder h n i sr fc = do
   where
     name = (n++)
 
+ladder' :: Double -> [Double] -> [Double] -> [Double]
+ladder' prev g i = o
+  where
+    o = zipWith (+) (feedback o) $ zipWith (*) g i
+      where
+        feedback y = zipWith (*) (map (1-) g) $ init $ prev : y
+
 data Biquad=Biquad{a1::V,a2::V,b0::V,b1::V,b2::V}
 
 -- | direct form 1 https://en.wikipedia.org/wiki/Digital_biquad_filter
