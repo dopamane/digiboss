@@ -22,7 +22,7 @@ ladder :: DBH -> String -> String -> Double -> V -> STM ()
 ladder h n i sr fc = do
   mix h (name "m1") [i, name "inv"]
   case fc of
-    C c' -> osc h (name "g") Sine 1 c' 0.25 $ C 0
+    C c' -> osc h (name "g") Sine sr c' 0.25 $ C 0
     S s' -> amp h (name "g") s' $ C $ (2*pi)/sr
   amp h (name "amp") (name "mix") $ S $ name "g"
   mix h (name "m2") [name "amp", name "split-0"]

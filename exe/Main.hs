@@ -93,9 +93,10 @@ kybd h = hSetBuffering stdin LineBuffering >> hSetEcho stdin True >> loop
         return loop
       ["test"] -> join $ atomically $ do
         osc h "s1" Saw 44100 1 0 $ C 200
-        amp h "a1" "s1" $ C 0.65
-        moog h "moog" "a1" 44100 (C 100) (C 0)
-        play h "p1" "moogout-0" 44100
+        --amp h "a1" "s1" $ C 0.65
+        --moog h "moog" "a1" 44100 (C 100) (C 0)
+        ladder h "lad" "s1" 44100 $ C 1000
+        play h "p1" "ladout-0" 44100
         return loop
       ["set",lbl,val] -> join $ atomically $ do
         modifyTVar' (db h) $ modifyDB lbl $ \d -> case d of
