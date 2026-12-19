@@ -34,7 +34,7 @@ ladder :: DBH -> String -> Double -> V -> STM ()
 ladder h n sr fc = do
   mix h (name "m1") [name "in", name "inv"]
   case fc of
-    C _ -> undefined
+    C c' -> osc h (name "g") Sine 1 c' 0.25 $ C 0
     S s' -> amp h (name "g") s' $ C $ (2*pi)/sr
   amp h (name "amp") (name "mix") $ S $ name "g"
   mix h (name "m2") [name "amp", name "split-0"]
