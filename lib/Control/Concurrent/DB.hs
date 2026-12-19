@@ -33,7 +33,7 @@ data DB
   | Mix String [String] (TBQueue [Double]) | Split String String [TBQueue [Double]]
   | -- | name, input, sample rate, max delay, delay
     Delay String String Double Double V (TBQueue [Double]) | Amp String String V (TBQueue [Double])
-  | Wave FilePath (TBQueue [Double])
+  | Wave FilePath (TBQueue [Double]) | Fun String String (TBQueue [Double])
   | Input String Handle (TBQueue [Double]) | Output String String Handle
   deriving Eq
 
