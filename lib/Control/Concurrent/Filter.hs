@@ -30,16 +30,17 @@ biquad h n sr bq = do
   where
     name = (n++)
 
--- | 1-pole lpf
 ladder :: DBH -> String -> Double -> V -> STM ()
 ladder h n sr fc = do
+  mix h (name "m1") [name "in", name "inv"]
   case fc of
-    S fcName -> amp h (name "g") fcName $ C $ (2*pi)/sr
-    C fcConst -> undefined
-  amp h (name "a1") (name "in") $ S $ name "g"
-  mix h (name "mix") [name "g", name "1g"]
-  split h (name "out") (name "mix") 2
+    C _ -> undefined
+    S s' -> amp h (name "g") s' $ C $ (2*pi)/sr
+  amp h (name "amp") (name "mix") $ S $ name "g"
+  mix h (name "m2") [name "amp", name "split-0"]
+  split h (name "out") (name "m2") 2
   delay h (name "delay") (name "out-1") sr (1/sr) $ C $ 1/sr
-  amp h (name "a2") (name "delay") undefined
+  split h (name "split") (name "delay") 2
+  amp h (name "inv") (name "split-1") $ C (-1)
   where
     name = (n++)
