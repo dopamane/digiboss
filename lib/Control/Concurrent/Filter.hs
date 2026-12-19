@@ -2,6 +2,7 @@ module Control.Concurrent.Filter (moog,ladder,Biquad(..),biquad) where
 
 import Control.Concurrent.DB
 import Control.Concurrent.STM
+import Control.Monad
 
 -- | name, input, sample rate, freq cutoff, resonance
 moog :: DBH -> String -> String -> Double -> V -> V -> STM ()
@@ -17,6 +18,24 @@ moog h n i sr fc k = do
   amp h (name "inv") (name "amp") $ C (-1)
   where
     name = (n++)
+
+moog' :: DBH -> String -> String -> Double -> V -> V -> STM ()
+moog' h n i sr f k = newTBQueue (qlen h) >>= \q -> do
+  modifyTVar' (db h) (Fun n i q:)
+  writeTChan (jb h) $ loop (0,0,0,0)
+  where
+    loop (p1,p2,p3,p4) = join $ atomically $ readTVar (db h) >>= \d -> case lookupDB n d of
+      Just (Fun _ i' q) -> do
+        is <- readSamples h d i'
+        fs <- case f of
+          C c' -> return $ replicate (csiz h) c'
+          S s' -> readSamples h d s'
+        ks <- case k of
+          C c' -> return $ replicate (csiz h) c'
+          S s' -> readSamples h d s'
+        writeTBQueue q undefined
+        return $ loop (undefined,undefined,undefined,undefined)
+      _ -> return $ return ()
 
 ladder :: DBH -> String -> String -> Double -> V -> STM ()
 ladder h n i sr fc = do
