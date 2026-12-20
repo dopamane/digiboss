@@ -4,12 +4,13 @@ import Control.Concurrent.DB
 import Control.Concurrent.STM
 import Control.Monad
 import Data.Functor
+import Data.Traversable
 
 -- | name, input, sample rate, freq cutoff, resonance
 moog :: DBH -> String -> String -> Double -> V -> V -> STM ()
 moog h n i sr f k = newTBQueue (qlen h) >>= \q -> do
   modifyTVar' (db h) (Fun n i q:)
-  writeTChan (jb h) $ loop (0,0,0,0,0)
+  writeTChan (jb h) $ loop (0,0,0,0)
   where
     loop state = join $ atomically $ readTVar (db h) >>= \d -> case lookupDB n d of
       Just (Fun _ i' q) -> do
@@ -20,35 +21,24 @@ moog h n i sr f k = newTBQueue (qlen h) >>= \q -> do
         ks <- case k of
           C c' -> return $ replicate (csiz h) c'
           S s' -> readSamples h d s'
-        let (state',samples') = moogStep state sr fs ks is
+        let (state',samples') = mapAccumL (moogStep sr) state $ zip3 fs ks is
         writeTBQueue q samples' $> loop state'
       _ -> return $ return ()
 
-moogStep :: (Double,Double,Double,Double,Double) -> Double -> [Double]
-  -> [Double] -> [Double] -> ((Double,Double,Double,Double,Double),[Double])
-moogStep (p1,p2,p3,p4,d) sr fcs ks is = ((p1',p2',p3',p4',d'),stage4)
+moogStep :: Double -> (Double,Double,Double,Double) -> (Double,Double,Double)
+  -> ((Double,Double,Double,Double),Double)
+moogStep sr s (fc,k,x) = ladder s k g x
   where
-    gs = moogg sr <$> fcs
-    (p1',stage1) = ladder p1 gs $ zipWith (+) is feedback
-    (p2',stage2) = ladder p2 gs stage1
-    (p3',stage3) = ladder p3 gs stage2
-    (p4',stage4) = ladder p4 gs stage3
-    (d',z) = delayZ d stage4
-    feedback = zipWith (*) (negate <$> ks) z
+    g = tan $ pi*fc/sr
 
-ladder :: Double -> [Double] -> [Double] -> (Double,[Double])
-ladder prev g i = (prev',o)
+ladder :: (Double,Double,Double,Double) -> Double -> Double -> Double
+  -> ((Double,Double,Double,Double),Double)
+ladder (s1,s2,s3,s4) k g x = ((s1',s2',s3',s4'),y4)
   where
-    o = zipWith (+) feedback $ zipWith (*) g i
-    (prev',y) = delayZ prev o
-    feedback = zipWith (*) (map (1-) g) y
-
-moogg :: Double -> Double -> Double
-moogg sr fc = 2*pi*fc/sr
-
-delayZ :: Double -> [Double] -> (Double,[Double])
-delayZ s [] = (s,[])
-delayZ s i = (last i,s:init i)
+    (s1',y1) = lpf s1 g $ (x-k*(s1*g**3+s2*g**2+s3*g+s4))/(1+k*g**4)
+    (s2',y2) = lpf s2 g y1
+    (s3',y3) = lpf s3 g y2
+    (s4',y4) = lpf s4 g y3
 
 -- | state,g,x -> (state',y)
 lpf :: Double -> Double -> Double -> (Double,Double)
@@ -57,15 +47,6 @@ lpf s g x = (s',y)
     s' = y+z
     y  = z+s
     z  = (x-s)*g/(1+g)
-
-ladder' :: (Double,Double,Double,Double) -> Double -> Double -> Double
-  -> ((Double,Double,Double,Double),Double)
-ladder' (s1,s2,s3,s4) k g x = ((s1',s2',s3',s4'),y4)
-  where
-    (s1',y1) = lpf s1 g $ (x-k*(s1*g**3+s2*g**2+s3*g+s4))/(1+k*g**4)
-    (s2',y2) = lpf s2 g y1
-    (s3',y3) = lpf s3 g y2
-    (s4',y4) = lpf s4 g y3
 
 data Biquad=Biquad{a1::V,a2::V,b0::V,b1::V,b2::V}
 
