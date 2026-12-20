@@ -58,6 +58,15 @@ lpf s g x = (s',y)
     y  = z+s
     z  = (x-s)*g/(1+g)
 
+ladder' :: (Double,Double,Double,Double) -> Double -> Double -> Double
+  -> ((Double,Double,Double,Double),Double)
+ladder' (s1,s2,s3,s4) k g x = ((s1',s2',s3',s4'),y4)
+  where
+    (s1',y1) = lpf s1 g $ (x-k*(s1*g**3+s2*g**2+s3*g+s4))/(1+k*g**4)
+    (s2',y2) = lpf s2 g y1
+    (s3',y3) = lpf s3 g y2
+    (s4',y4) = lpf s4 g y3
+
 data Biquad=Biquad{a1::V,a2::V,b0::V,b1::V,b2::V}
 
 -- | direct form 1 https://en.wikipedia.org/wiki/Digital_biquad_filter
