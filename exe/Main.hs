@@ -61,6 +61,7 @@ renderDB (Delay n i sr md t _) = unwords ["delay",n,"in="++i,show sr++"/s"
 renderDB (Amp n i g _) = unwords ["amp",n,"in="++i, case g of
   C c -> show c ++ "x"
   S s -> "g="++s]
+renderDB (Fun n i _) = unwords ["fun",n,"in="++i]
 renderDB (Wave f _) = unwords ["wav",f]
 renderDB (Input n _ _) = unwords ["input",n]
 renderDB (Output n o _) = unwords ["output",n,o]
@@ -95,7 +96,7 @@ kybd h = hSetBuffering stdin LineBuffering >> hSetEcho stdin True >> loop
         osc h "s1" Saw 44100 1 0 $ C 200
         amp h "a1" "s1" $ C 0.65
         moog h "moog" "a1" 44100 (C 100) (C 0)
-        play h "p1" "moogout-0" 44100
+        play h "p1" "moog" 44100
         return loop
       ["set",lbl,val] -> join $ atomically $ do
         modifyTVar' (db h) $ modifyDB lbl $ \d -> case d of

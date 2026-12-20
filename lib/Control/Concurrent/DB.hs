@@ -51,6 +51,7 @@ readLabel d = case d of
   Split n _ _ -> n
   Delay n _ _ _ _ _ -> n
   Amp n _ _ _ -> n
+  Fun n _ _ -> n
   Wave n _ -> n
   Input n _ _ -> n
   Output n _ _ -> n
@@ -277,6 +278,7 @@ readSamples h d n = case lookupDB n d of
   Just (Amp _ _ _ iq) -> readChunk iq
   Just Play{} -> return $ replicate (csiz h) 0
   Just (Delay _ _ _ _ _ iq) -> readChunk iq
+  Just (Fun _ _ iq) -> readChunk iq
   Just (Wave _ iq) -> readChunk iq
   Just (Input _ _ iq) -> readChunk iq
   Just Output{} -> return $ replicate (csiz h) 0
