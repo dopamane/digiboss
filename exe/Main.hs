@@ -93,9 +93,9 @@ kybd h = hSetBuffering stdin LineBuffering >> hSetEcho stdin True >> loop
         play h "play" "split-0" 22050
         return loop
       ["test"] -> join $ atomically $ do
-        osc h "s1" Saw 44100 1 0 $ C 200
+        osc h "s1" Saw 44100 1 0 $ C 55
         amp h "a1" "s1" $ C 0.65
-        moog h "moog" "a1" 44100 (C 100) (C 0)
+        moog h "moog" "a1" 44100 (C 180) (C 1.2)
         play h "p1" "moog" 44100
         return loop
       ["set",lbl,val] -> join $ atomically $ do

@@ -1,4 +1,4 @@
-module Control.Concurrent.Filter (moog,ladder,Biquad(..),biquad) where
+module Control.Concurrent.Filter (moog,ladder,lpf) where
 
 import Control.Concurrent.DB
 import Control.Concurrent.STM
