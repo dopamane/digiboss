@@ -35,7 +35,10 @@ ladder :: (Double,Double,Double,Double) -> Double -> Double -> Double
   -> ((Double,Double,Double,Double),Double)
 ladder (s1,s2,s3,s4) k g x = ((s1',s2',s3',s4'),y4)
   where
-    (s1',y1) = lpf s1 g $ (x-k*(s1*g**3+s2*g**2+s3*g+s4))/(1+k*g**4)
+    g' = g/(1+g)
+    r  = 1/(1+g)
+    u  = (x-k*r*(s1*g'**3+s2*g'**2+s3*g'+s4))/(1+k*g'**4)
+    (s1',y1) = lpf s1 g u
     (s2',y2) = lpf s2 g y1
     (s3',y3) = lpf s3 g y2
     (s4',y4) = lpf s4 g y3

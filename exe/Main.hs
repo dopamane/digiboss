@@ -37,7 +37,7 @@ ui h = hSetBuffering stdout NoBuffering >> readTVarIO (db h) >>= loop
       join $ atomically $ readTVar (db h) >>= \d' -> check (d /= d') $> loop d'
 
 display :: [DB] -> String
-display d = unlines ["Digi₿0$$ v" ++ showVersion version, unlines $ renderDB <$> d] ++ "₿> "
+display d = unlines ["DigiB0$$ v" ++ showVersion version, unlines $ renderDB <$> d] ++ "B> "
 
 renderDB :: DB -> String
 renderDB (Sig n _ _) = "sig " ++ n
@@ -94,8 +94,8 @@ kybd h = hSetBuffering stdin LineBuffering >> hSetEcho stdin True >> loop
         return loop
       ["test"] -> join $ atomically $ do
         osc h "s1" Saw 44100 1 0 $ C 55
-        amp h "a1" "s1" $ C 0.65
-        moog h "moog" "a1" 44100 (C 180) (C 1.2)
+        -- amp h "a1" "s1" $ C 0.65
+        moog h "moog" "s1" 44100 (C 400) (C 1.2)
         play h "p1" "moog" 44100
         return loop
       ["set",lbl,val] -> join $ atomically $ do
