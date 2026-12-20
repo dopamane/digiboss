@@ -50,6 +50,14 @@ delayZ :: Double -> [Double] -> (Double,[Double])
 delayZ s [] = (s,[])
 delayZ s i = (last i,s:init i)
 
+-- | state,g,x -> (state',y)
+lpf :: Double -> Double -> Double -> (Double,Double)
+lpf s g x = (s',y)
+  where
+    s' = y+z
+    y  = z+s
+    z  = (x-s)*g/(1+g)
+
 data Biquad=Biquad{a1::V,a2::V,b0::V,b1::V,b2::V}
 
 -- | direct form 1 https://en.wikipedia.org/wiki/Digital_biquad_filter
