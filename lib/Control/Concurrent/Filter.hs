@@ -40,14 +40,14 @@ moog' h n i sr f k = newTBQueue (qlen h) >>= \q -> do
 
 moogStep :: (Double,Double,Double,Double,Double) -> [Double] -> [Double] -> [Double]
   -> ((Double,Double,Double,Double,Double),[Double])
-moogStep (p1,p2,p3,p4,d) fcs ks is =
-  ((last stage1,last stage2,last stage3,last stage4,undefined),stage4)
+moogStep (p1,p2,p3,p4,d) fcs ks is = ((p1',p2',p3',p4',d'),stage4)
   where
-    stage1 = ladder' p1 undefined $ zipWith (+) is feedback
-    stage2 = ladder' p2 undefined undefined
-    stage3 = ladder' p3 undefined undefined
-    stage4 = ladder' p4 undefined undefined
-    feedback = zipWith (*) (map negate ks) $ init $ d:stage4
+    (p1',stage1) = ladder' p1 undefined $ zipWith (+) is feedback
+    (p2',stage2) = ladder' p2 undefined undefined
+    (p3',stage3) = ladder' p3 undefined undefined
+    (p4',stage4) = ladder' p4 undefined undefined
+    (d',z) = delayZ d stage4
+    feedback = zipWith (*) (map negate ks) z
 
 ladder :: DBH -> String -> String -> Double -> V -> STM ()
 ladder h n i sr fc = do
@@ -64,12 +64,12 @@ ladder h n i sr fc = do
   where
     name = (n++)
 
-ladder' :: Double -> [Double] -> [Double] -> [Double]
-ladder' prev g i = o
+ladder' :: Double -> [Double] -> [Double] -> (Double,[Double])
+ladder' prev g i = (prev',o)
   where
-    o = zipWith (+) (feedback o) $ zipWith (*) g i
-      where
-        feedback y = zipWith (*) (map (1-) g) $ init $ prev : y
+    o = zipWith (+) feedback $ zipWith (*) g i
+    (prev',y) = delayZ prev o
+    feedback = zipWith (*) (map (1-) g) y
 
 delayZ :: Double -> [Double] -> (Double,[Double])
 delayZ s [] = (s,[])
