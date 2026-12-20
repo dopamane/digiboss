@@ -23,7 +23,7 @@ moog h n i sr fc k = do
 moog' :: DBH -> String -> String -> Double -> V -> V -> STM ()
 moog' h n i sr f k = newTBQueue (qlen h) >>= \q -> do
   modifyTVar' (db h) (Fun n i q:)
-  writeTChan (jb h) $ loop (0,0,0,0)
+  writeTChan (jb h) $ loop (0,0,0,0,0)
   where
     loop state = join $ atomically $ readTVar (db h) >>= \d -> case lookupDB n d of
       Just (Fun _ i' q) -> do
@@ -38,9 +38,16 @@ moog' h n i sr f k = newTBQueue (qlen h) >>= \q -> do
         writeTBQueue q samples' $> loop state'
       _ -> return $ return ()
 
-moogStep :: (Double,Double,Double,Double) -> [Double] -> [Double] -> [Double]
-  -> ((Double,Double,Double,Double),[Double])
-moogStep = undefined
+moogStep :: (Double,Double,Double,Double,Double) -> [Double] -> [Double] -> [Double]
+  -> ((Double,Double,Double,Double,Double),[Double])
+moogStep (p1,p2,p3,p4,d) fcs ks is =
+  ((last stage1,last stage2,last stage3,last stage4,undefined),stage4)
+  where
+    stage1 = ladder' p1 undefined $ zipWith (+) is feedback
+    stage2 = ladder' p2 undefined undefined
+    stage3 = ladder' p3 undefined undefined
+    stage4 = ladder' p4 undefined undefined
+    feedback = zipWith (*) (map negate ks) $ init $ d:stage4
 
 ladder :: DBH -> String -> String -> Double -> V -> STM ()
 ladder h n i sr fc = do
@@ -63,6 +70,10 @@ ladder' prev g i = o
     o = zipWith (+) (feedback o) $ zipWith (*) g i
       where
         feedback y = zipWith (*) (map (1-) g) $ init $ prev : y
+
+delayZ :: Double -> [Double] -> (Double,[Double])
+delayZ s [] = (s,[])
+delayZ s i = (last i,s:init i)
 
 data Biquad=Biquad{a1::V,a2::V,b0::V,b1::V,b2::V}
 
