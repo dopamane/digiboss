@@ -7,21 +7,7 @@ import Data.Functor
 
 -- | name, input, sample rate, freq cutoff, resonance
 moog :: DBH -> String -> String -> Double -> V -> V -> STM ()
-moog h n i sr fc k = do
-  mix h (name "mix") [i, name "inv"]
-  ladder h (name "stage1") (name "mix") sr fc
-  ladder h (name "stage2") (name "stage1out-0") sr fc
-  ladder h (name "stage3") (name "stage2out-0") sr fc
-  ladder h (name "stage4") (name "stage3out-0") sr fc
-  split h (name "out") (name "stage4out-0") 2
-  delay h (name "delay") (name "out-1") sr (1/sr) $ C $ 1/sr
-  amp h (name "amp") (name "delay") k
-  amp h (name "inv") (name "amp") $ C (-1)
-  where
-    name = (n++)
-
-moog' :: DBH -> String -> String -> Double -> V -> V -> STM ()
-moog' h n i sr f k = newTBQueue (qlen h) >>= \q -> do
+moog h n i sr f k = newTBQueue (qlen h) >>= \q -> do
   modifyTVar' (db h) (Fun n i q:)
   writeTChan (jb h) $ loop (0,0,0,0,0)
   where
@@ -34,42 +20,31 @@ moog' h n i sr f k = newTBQueue (qlen h) >>= \q -> do
         ks <- case k of
           C c' -> return $ replicate (csiz h) c'
           S s' -> readSamples h d s'
-        let (state',samples') = moogStep state fs ks is
+        let (state',samples') = moogStep state sr fs ks is
         writeTBQueue q samples' $> loop state'
       _ -> return $ return ()
 
-moogStep :: (Double,Double,Double,Double,Double) -> [Double] -> [Double] -> [Double]
-  -> ((Double,Double,Double,Double,Double),[Double])
-moogStep (p1,p2,p3,p4,d) fcs ks is = ((p1',p2',p3',p4',d'),stage4)
+moogStep :: (Double,Double,Double,Double,Double) -> Double -> [Double]
+  -> [Double] -> [Double] -> ((Double,Double,Double,Double,Double),[Double])
+moogStep (p1,p2,p3,p4,d) sr fcs ks is = ((p1',p2',p3',p4',d'),stage4)
   where
-    (p1',stage1) = ladder' p1 undefined $ zipWith (+) is feedback
-    (p2',stage2) = ladder' p2 undefined undefined
-    (p3',stage3) = ladder' p3 undefined undefined
-    (p4',stage4) = ladder' p4 undefined undefined
+    gs = moogg sr <$> fcs
+    (p1',stage1) = ladder p1 gs $ zipWith (+) is feedback
+    (p2',stage2) = ladder p2 gs stage1
+    (p3',stage3) = ladder p3 gs stage2
+    (p4',stage4) = ladder p4 gs stage3
     (d',z) = delayZ d stage4
-    feedback = zipWith (*) (map negate ks) z
+    feedback = zipWith (*) (negate <$> ks) z
 
-ladder :: DBH -> String -> String -> Double -> V -> STM ()
-ladder h n i sr fc = do
-  mix h (name "m1") [i, name "inv"]
-  case fc of
-    C c' -> osc h (name "g") Sine sr (2*pi*c'/sr) 0.25 $ C 0
-    S s' -> amp h (name "g") s' $ C $ (2*pi)/sr
-  amp h (name "amp") (name "m1") $ S $ name "g"
-  mix h (name "m2") [name "amp", name "split-0"]
-  split h (name "out") (name "m2") 2
-  delay h (name "delay") (name "out-1") sr (1/sr) $ C $ 1/sr
-  split h (name "split") (name "delay") 2
-  amp h (name "inv") (name "split-1") $ C (-1)
-  where
-    name = (n++)
-
-ladder' :: Double -> [Double] -> [Double] -> (Double,[Double])
-ladder' prev g i = (prev',o)
+ladder :: Double -> [Double] -> [Double] -> (Double,[Double])
+ladder prev g i = (prev',o)
   where
     o = zipWith (+) feedback $ zipWith (*) g i
     (prev',y) = delayZ prev o
     feedback = zipWith (*) (map (1-) g) y
+
+moogg :: Double -> Double -> Double
+moogg sr fc = 2*pi*fc/sr
 
 delayZ :: Double -> [Double] -> (Double,[Double])
 delayZ s [] = (s,[])
