@@ -1,6 +1,6 @@
 module Control.Concurrent.DB (DBH(..), DB(..), Osc(..),V(..), newDB, runDB
  ,sig,osc,play,mix,split,amp,delay,wav,input,output
- ,readLabel,splitLabel,lookupDB,modifyDB,readSamples,DBErr(..)) where
+ ,readLabel,splitLabel,lookupDB,modifyDB,readSamples,readV,DBErr(..)) where
 
 import Control.Concurrent.Async
 import Control.Concurrent.STM
@@ -98,12 +98,9 @@ runOsc h n = readTVarIO (db h) >>= \d -> case lookupDB n d of
   where
     go phi = join $ atomically $ readTVar (db h) >>= \d -> case lookupDB n d of
       Just (Osc _ s sr a _ f q) -> do
-        fs <- case f of
-          C c  -> return $ replicate (csiz h) c
-          S s' -> readSamples h d s'
+        fs <- readV h d f
         ds <- case s of
-          Square (C c) -> return $ replicate (csiz h) c
-          Square (S s') -> readSamples h d s'
+          Square v -> readV h d v
           _ -> return $ replicate (csiz h) 0
         let (phi', samples) = phaseAccum sr fs ds phi $ \p dty -> case s of
               Sine -> a*sin(2*pi*p)
@@ -192,9 +189,7 @@ amp h n i a = newTBQueue (qlen h) >>= \q -> do
     loop = join $ atomically $ readTVar (db h) >>= \d -> case lookupDB n d of
       Just (Amp _ i' v q) -> do
         is <- readSamples h d i'
-        gs <- case v of
-          C c' -> return $ replicate (csiz h) c'
-          S s' -> readSamples h d s'
+        gs <- readV h d v
         writeTBQueue q $ zipWith (*) is gs
         return loop
       _ -> return $ return ()
@@ -208,9 +203,7 @@ delay h n i sr md t = newTBQueue (qlen h) >>= \q -> do
     loop buf = join $ atomically $ readTVar (db h) >>= \d -> case lookupDB n d of
       Just (Delay _ i' sr' md' t' q) -> do
         samples <- readSamples h d i'
-        ts <- case t' of
-          C c' -> return $ replicate (csiz h) c'
-          S s' -> readSamples h d s'
+        ts <- readV h d t'
         let (buf', samples') = mapAccumL (stepRing $ round $ md'*sr') buf $
                                  zip (map (round.(*sr')) ts) samples
         writeTBQueue q samples' $> loop buf'
@@ -285,6 +278,10 @@ readSamples h d n = case lookupDB n d of
   Nothing -> return $ replicate (csiz h) 0
   where
     readChunk = fmap (fromMaybe $ replicate (csiz h) 0) . tryReadTBQueue
+
+readV :: DBH -> [DB] -> V -> STM [Double]
+readV h _ (C c) = return $ replicate (csiz h) c
+readV h d (S s) = readSamples h d s
 
 newtype DBErr = DBErr String
   deriving Eq

@@ -15,12 +15,8 @@ moog h n i sr f k = newTBQueue (qlen h) >>= \q -> do
     loop state = join $ atomically $ readTVar (db h) >>= \d -> case lookupDB n d of
       Just (Fun _ i' q) -> do
         is <- readSamples h d i'
-        fs <- case f of
-          C c' -> return $ replicate (csiz h) c'
-          S s' -> readSamples h d s'
-        ks <- case k of
-          C c' -> return $ replicate (csiz h) c'
-          S s' -> readSamples h d s'
+        fs <- readV h d f
+        ks <- readV h d k
         let (state',samples') = mapAccumL (moogStep sr) state $ zip3 fs ks is
         writeTBQueue q samples' $> loop state'
       _ -> return $ return ()
