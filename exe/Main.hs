@@ -122,3 +122,20 @@ kybd h = hSetBuffering stdin LineBuffering >> hSetEcho stdin True >> loop
       ["rm",lbl] -> atomically (modifyTVar' (db h) $ filter $ \d -> readLabel d /= lbl) >> loop
       ["wav",f] -> atomically (wav h f) >> loop
       _ -> loop
+
+ctrl :: DBH -> TChan String -> IO ()
+ctrl h cmd = loop ""
+  where
+    loop buf = getChars >>= \cs -> case cs of
+      "\ESC[A" -> putStrLn "UP" >> loop buf
+      "\ESC[B" -> putStrLn "DOWN" >> loop buf
+      "\ESC[D" -> putStrLn "LEFT" >> loop buf
+      "\ESC[C" -> putStrLn "RIGHT" >> loop buf
+      _ | '\n' `elem` cs -> let (pfx,sfx)=dropWhile (== '\n') <$> span (/= '\n') cs
+          in atomically (writeTChan cmd $ buf++pfx) >> loop sfx
+        | otherwise -> loop $ buf ++ cs
+
+getChars :: IO String
+getChars = getChar >>= \c1 -> hReady stdin >>= \oneMore ->
+  if not oneMore then return [c1] else getChar >>= \c2 -> hReady stdin >>= \twoMore ->
+  if not twoMore then return [c1,c2] else getChar >>= \c3 -> return [c1,c2,c3]
