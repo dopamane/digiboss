@@ -1,4 +1,4 @@
-module Control.Concurrent.DB (DBH(..), DB(..), Osc(..),V(..), newDB, runDB
+module Control.Concurrent.DB (DBH(..),DB(..),Osc(..),V(..),toV,newDB,runDB
  ,sig,osc,play,mix,split,amp,delay,wav,input,output
  ,readLabel,splitLabel,lookupDB,modifyDB,readSamples,readV,DBErr(..)) where
 
@@ -20,6 +20,7 @@ import Data.Wav
 import Numeric.Natural
 import System.IO
 import System.Process
+import Text.Read hiding (step)
 
 data DBH = DBH{conc::Int,qlen::Natural,csiz::Int,db::TVar [DB],jb::TChan (IO ())}
 
@@ -41,6 +42,9 @@ data Osc = Sine | Saw | Square V deriving Eq
 
 -- | value either stream or constant
 data V = S String | C Double deriving Eq
+
+toV :: String -> V
+toV s = maybe (S s) C $ readMaybe s
 
 readLabel :: DB -> String
 readLabel d = case d of

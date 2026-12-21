@@ -75,12 +75,12 @@ kybd h = hSetBuffering stdin LineBuffering >> hSetEcho stdin True >> loop
     loop = getLine >>= \l -> case words l of
       ["quit"] -> return ()
       ["tone", hz] -> join $ atomically $ do
-        osc h "s1" Sine 44100 1 0 $ C $ read hz
+        osc h "s1" Sine 44100 1 0 $ toV hz
         amp h "a1" "s1" $ C 0.60
         play h "p1" "a1" 44100
         return loop
       ["buzz", hz] -> join $ atomically $ do
-        osc h "b1" Saw 44100 0.65 0 $ C $ read hz
+        osc h "b1" Saw 44100 0.65 0 $ toV hz
         amp h "a1" "b1" $ C 0.60
         play h "p1" "a1" 44100
         return loop
@@ -117,7 +117,8 @@ kybd h = hSetBuffering stdin LineBuffering >> hSetEcho stdin True >> loop
       ("mix":lbl:inp) -> atomically (mix h lbl inp) >> loop
       ["play",lbl,inp,sr] -> atomically (play h lbl inp $ read sr) >> loop
       ["split",lbl,inp,out] -> atomically (split h lbl inp $ read out) >> loop
-      ["amp",lbl,i,a] -> atomically (amp h lbl i $ C $ read a) >> loop
+      ["amp",lbl,i,a] -> atomically (amp h lbl i $ toV a) >> loop
+      ["rm"] -> atomically (writeTVar (db h) []) >> loop
       ["rm",lbl] -> atomically (modifyTVar' (db h) $ filter $ \d -> readLabel d /= lbl) >> loop
       ["wav",f] -> atomically (wav h f) >> loop
       _ -> loop
