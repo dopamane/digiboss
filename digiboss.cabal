@@ -40,6 +40,8 @@ executable db
   build-depends:
     async,
     base < 5,
+    binary,
+    bytestring,
     digiboss,
     optparse-applicative,
     stm

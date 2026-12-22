@@ -5,8 +5,13 @@ import Control.Concurrent.DB
 import Control.Concurrent.Filter
 import Control.Concurrent.STM
 import Control.Monad
+import Data.Binary.Get
+import qualified Data.ByteString.Lazy as BS
 import Data.Functor
+import Data.Int
 import Data.Version
+import Data.Word
+import Foreign
 import Numeric.Natural
 import Options.Applicative
 import Paths_digiboss
@@ -123,19 +128,35 @@ kybd h = hSetBuffering stdin LineBuffering >> hSetEcho stdin True >> loop
       ["wav",f] -> atomically (wav h f) >> loop
       _ -> loop
 
-ctrl :: DBH -> TChan String -> IO ()
-ctrl h cmd = loop ""
-  where
-    loop buf = getChars >>= \cs -> case cs of
-      "\ESC[A" -> putStrLn "UP" >> loop buf
-      "\ESC[B" -> putStrLn "DOWN" >> loop buf
-      "\ESC[D" -> putStrLn "LEFT" >> loop buf
-      "\ESC[C" -> putStrLn "RIGHT" >> loop buf
-      _ | '\n' `elem` cs -> let (pfx,sfx)=dropWhile (== '\n') <$> span (/= '\n') cs
-          in atomically (writeTChan cmd $ buf++pfx) >> loop sfx
-        | otherwise -> loop $ buf ++ cs
+data KeyState = KeyPress | KeyRelease deriving (Eq, Read, Show)
 
-getChars :: IO String
-getChars = getChar >>= \c1 -> hReady stdin >>= \oneMore ->
-  if not oneMore then return [c1] else getChar >>= \c2 -> hReady stdin >>= \twoMore ->
-  if not twoMore then return [c1,c2] else getChar >>= \c3 -> return [c1,c2,c3]
+-- | up, down, left, right
+type Arrows = (TVar KeyState,TVar KeyState,TVar KeyState,TVar KeyState)
+
+newArrows :: IO Arrows
+newArrows = (,,,) <$> newTVarIO KeyRelease <*> newTVarIO KeyRelease
+  <*> newTVarIO KeyRelease <*> newTVarIO KeyRelease
+
+readArrows :: Arrows -> STM (KeyState,KeyState,KeyState,KeyState)
+readArrows (u,d,l,r) = (,,,) <$> readTVar u <*> readTVar d <*> readTVar l <*> readTVar r
+
+ctrl :: IO ()
+ctrl = withBinaryFile "/dev/input/event3" ReadMode $ \h -> do
+  hSetBuffering h NoBuffering
+  arws@(u,d,l,r) <- newArrows
+  forever $ do
+    readEvent h >>= \e -> case e of
+      (1,103,1) -> atomically $ writeTVar u KeyPress
+      (1,103,0) -> atomically $ writeTVar u KeyRelease
+      (1,108,1) -> atomically $ writeTVar d KeyPress
+      (1,108,0) -> atomically $ writeTVar d KeyRelease
+      (1,105,1) -> atomically $ writeTVar l KeyPress
+      (1,105,0) -> atomically $ writeTVar l KeyRelease
+      (1,106,1) -> atomically $ writeTVar r KeyPress
+      (1,106,0) -> atomically $ writeTVar r KeyRelease
+      _ -> return ()
+    print =<< atomically (readArrows arws)
+
+readEvent :: Handle -> IO (Word16,Word16,Int32)
+readEvent h = runGet (getLazyByteString 16 >> (,,) <$> getWord16le
+  <*> getWord16le <*> getInt32le) <$> BS.hGet h 24
