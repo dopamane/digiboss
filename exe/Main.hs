@@ -103,10 +103,7 @@ kybd h ievt arws = race_ (kybdEvents ievt arws) $
         return loop
       ["test"] -> join $ atomically $ do
         osc h "saw" Saw 44100 0.5 0 $ C 65.4
-        osc h "lfo" Sine 44100 1 0 $ C 0.25
-        amp h "amp" "lfo" $ C 100
-        osc h "base" Sine 44100 350 0.25 $ C 0
-        mix h "fc" ["amp","base"]
+        sweep h "fc" arws
         moog h "moog" "saw" 44100 (S "fc") (C 2.5)
         play h "p1" "moog" 44100
         return loop
@@ -134,7 +131,6 @@ kybd h ievt arws = race_ (kybdEvents ievt arws) $
 
 data Key = KUp | KDown | KLeft | KRight deriving (Eq, Read, Show)
 data KeyState = KeyPress | KeyRelease deriving (Eq, Read, Show)
-type KeyChan = TChan (Key,KeyState)
 
 -- | up, down, left, right
 type Arrows = (TVar KeyState,TVar KeyState,TVar KeyState,TVar KeyState)
@@ -163,18 +159,16 @@ kybdEvents f (u,d,l,r) = withBinaryFile f ReadMode $ \h -> do
     readEvent h = runGet (getLazyByteString 16 >> (,,) <$> getWord16le
       <*> getWord16le <*> getInt32le) <$> BS.hGet h 24
 
-arrows :: DBH -> String -> Arrows -> STM ()
-arrows h n arws = newTBQueue (qlen h) >>= \q -> do
+sweep :: DBH -> String -> Arrows -> STM ()
+sweep h n arws = newTBQueue (qlen h) >>= \q -> do
   modifyTVar' (db h) (Sig n [] q:)
-  writeTChan (jb h) $ loop 150
+  writeTChan (jb h) $ loop =<< chunk 0 350
   where
-    loop v = chunk 0 v >>= \cs ->
-      join $ atomically $ readTVar (db h) >>= \d -> case lookupDB n d of
-        Just (Sig _ _ q) -> writeTBQueue q cs $> loop (last cs)
-        _ -> return $ return ()
-      where
-        chunk idx vs
-          | idx >= csiz h = return []
-          | otherwise = atomically (readArrows arws) >>= \(u,_,_,_) -> case u of
-            KeyRelease -> (vs:) <$> chunk (idx+1) vs
-            KeyPress -> let vs' = vs*1.5 in (vs':) <$> chunk (idx+1) vs'
+    loop vs = join $ atomically $ readTVar (db h) >>= \d -> case lookupDB n d of
+      Just (Sig _ _ q) -> writeTBQueue q vs $> (loop =<< chunk 0 (last vs))
+      _ -> return $ return ()
+    chunk idx v
+      | idx >= csiz h = return []
+      | otherwise = atomically (readArrows arws) >>= \(u,_,_,_) -> case u of
+        KeyRelease -> (v:) <$> chunk (idx+1) v
+        KeyPress -> let v' = v*1.00001 in (v':) <$> chunk (idx+1) v'
