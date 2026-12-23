@@ -19,11 +19,12 @@ import System.IO
 
 main :: IO ()
 main = do
-  (j,q,s,_) <- customExecParser (prefs $ showHelpOnError <> showHelpOnEmpty) $
+  (j,q,s,i) <- customExecParser (prefs $ showHelpOnError <> showHelpOnEmpty) $
     info (parser <**> simpleVersioner (showVersion version) <**> helper) $
     progDesc "DigiBoss realtime synthesizer"
   h <- atomically $ newDB j q s
-  race_ (ui h) $ race_ (kybd h) $ runDB h
+  a <- newArrows
+  race_ (ui h) $ race_ (kybd h i a) $ runDB h
 
 parser :: Parser (Int,Natural,Int,FilePath)
 parser = (,,,)
@@ -76,8 +77,9 @@ renderDB (Output n o _) = unwords ["output",n,o]
 clearScreen :: String
 clearScreen = "\x1b[2J\x1b[H"
 
-kybd :: DBH -> IO ()
-kybd h = hSetBuffering stdin LineBuffering >> hSetEcho stdin True >> loop
+kybd :: DBH -> FilePath -> Arrows -> IO ()
+kybd h ievt arws = race_ (kybdEvents ievt arws) $
+  hSetBuffering stdin LineBuffering >> hSetEcho stdin True >> loop
   where
     loop = getLine >>= \l -> case words l of
       ["quit"] -> return ()
