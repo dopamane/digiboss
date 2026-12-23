@@ -163,12 +163,13 @@ keys h arws n = newTBQueue (qlen h) >>= \q -> do
   modifyTVar' (db h) (Sig n [] q:)
   writeTChan (jb h) $ loop 1
   where
-    loop v = join $ atomically $ readTVar (db h) >>= \d -> case lookupDB n d of
-      Just (Sig _ _ q) -> readArrows arws >>= \(u,_,_,_) -> case u of
-        KeyRelease -> writeTBQueue q (replicate (csiz h) 0) $> loop v
-        KeyPress -> undefined
-      _ -> return $ return ()
+    loop v = chunk 0 v >>= \cs ->
+      join $ atomically $ readTVar (db h) >>= \d -> case lookupDB n d of
+        Just (Sig _ _ q) -> writeTBQueue q cs $> loop (last cs)
+        _ -> return $ return ()
       where
-        chunk idx
+        chunk idx vs
           | idx >= csiz h = return []
-          | otherwise = undefined
+          | otherwise = atomically (readArrows arws) >>= \(u,_,_,_) -> case u of
+            KeyRelease -> (vs:) <$> chunk (idx+1) vs
+            KeyPress -> let vs' = vs*1.5 in (vs':) <$> chunk (idx+1) vs'
