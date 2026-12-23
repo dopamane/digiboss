@@ -163,7 +163,15 @@ readEvent h = runGet (getLazyByteString 16 >> (,,) <$> getWord16le
 
 keys :: DBH -> Arrows -> String -> STM ()
 keys h arws n = newTBQueue (qlen h) >>= \q -> do
-  modifyTVar' (db h) undefined
-  writeTChan (jb h) loop
+  modifyTVar' (db h) (Sig n [] q:)
+  writeTChan (jb h) $ loop 1
   where
-    loop = join $ atomically $ readArrows arws >>= \(_,_,_,_) -> undefined
+    loop v = join $ atomically $ readTVar (db h) >>= \d -> case lookupDB n d of
+      Just (Sig _ _ q) -> readArrows arws >>= \(u,_,_,_) -> case u of
+        KeyRelease -> writeTBQueue q (replicate (csiz h) 0) $> loop v
+        KeyPress -> undefined
+      _ -> return $ return ()
+      where
+        chunk idx
+          | idx >= csiz h = return []
+          | otherwise = undefined
