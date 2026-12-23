@@ -8,10 +8,7 @@ import Control.Monad
 import Data.Binary.Get
 import qualified Data.ByteString.Lazy as BS
 import Data.Functor
-import Data.Int
 import Data.Version
-import Data.Word
-import Foreign
 import Numeric.Natural
 import Options.Applicative
 import Paths_digiboss
@@ -103,7 +100,7 @@ kybd h ievt arws = race_ (kybdEvents ievt arws) $
         return loop
       ["test"] -> join $ atomically $ do
         osc h "saw" Saw 44100 0.5 0 $ C 65.4
-        sweep h "fc" arws
+        sweep h "fc" arws 350 1.00001
         moog h "moog" "saw" 44100 (S "fc") (C 2.5)
         play h "p1" "moog" 44100
         return loop
@@ -159,16 +156,18 @@ kybdEvents f (u,d,l,r) = withBinaryFile f ReadMode $ \h -> do
     readEvent h = runGet (getLazyByteString 16 >> (,,) <$> getWord16le
       <*> getWord16le <*> getInt32le) <$> BS.hGet h 24
 
-sweep :: DBH -> String -> Arrows -> STM ()
-sweep h n arws = newTBQueue (qlen h) >>= \q -> do
+sweep :: DBH -> String -> Arrows -> Double -> Double -> STM ()
+sweep h n arws i factor = newTBQueue (qlen h) >>= \q -> do
   modifyTVar' (db h) (Sig n [] q:)
-  writeTChan (jb h) $ loop =<< chunk 0 350
+  writeTChan (jb h) $ loop =<< chunk 0 i
   where
     loop vs = join $ atomically $ readTVar (db h) >>= \d -> case lookupDB n d of
       Just (Sig _ _ q) -> writeTBQueue q vs $> (loop =<< chunk 0 (last vs))
       _ -> return $ return ()
     chunk idx v
       | idx >= csiz h = return []
-      | otherwise = atomically (readArrows arws) >>= \(u,_,_,_) -> case u of
-        KeyRelease -> (v:) <$> chunk (idx+1) v
-        KeyPress -> let v' = v*1.00001 in (v':) <$> chunk (idx+1) v'
+      | otherwise = atomically (readArrows arws) >>= \(u,d,_,_) -> case (u,d) of
+        (KeyRelease,KeyRelease) -> (v:) <$> chunk (idx+1) v
+        (KeyPress,KeyPress) -> (v:) <$> chunk (idx+1) v
+        (KeyPress,_) -> let v' = v*factor in (v':) <$> chunk (idx+1) v'
+        (_,KeyPress) -> let v' = v/factor in (v':) <$> chunk (idx+1) v'
