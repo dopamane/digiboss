@@ -160,3 +160,10 @@ ctrl = withBinaryFile "/dev/input/event3" ReadMode $ \h -> do
 readEvent :: Handle -> IO (Word16,Word16,Int32)
 readEvent h = runGet (getLazyByteString 16 >> (,,) <$> getWord16le
   <*> getWord16le <*> getInt32le) <$> BS.hGet h 24
+
+keys :: DBH -> Arrows -> String -> STM ()
+keys h arws n = newTBQueue (qlen h) >>= \q -> do
+  modifyTVar' (db h) undefined
+  writeTChan (jb h) loop
+  where
+    loop = join $ atomically $ readArrows arws >>= \(_,_,_,_) -> undefined
