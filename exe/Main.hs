@@ -140,22 +140,19 @@ newArrows = (,,,) <$> newTVarIO KeyRelease <*> newTVarIO KeyRelease
 readArrows :: Arrows -> STM (KeyState,KeyState,KeyState,KeyState)
 readArrows (u,d,l,r) = (,,,) <$> readTVar u <*> readTVar d <*> readTVar l <*> readTVar r
 
-ctrl :: IO ()
-ctrl = withBinaryFile "/dev/input/event3" ReadMode $ \h -> do
+ctrl :: FilePath -> Arrows -> IO ()
+ctrl f (u,d,l,r) = withBinaryFile f ReadMode $ \h -> do
   hSetBuffering h NoBuffering
-  arws@(u,d,l,r) <- newArrows
-  forever $ do
-    readEvent h >>= \e -> case e of
-      (1,103,1) -> atomically $ writeTVar u KeyPress
-      (1,103,0) -> atomically $ writeTVar u KeyRelease
-      (1,108,1) -> atomically $ writeTVar d KeyPress
-      (1,108,0) -> atomically $ writeTVar d KeyRelease
-      (1,105,1) -> atomically $ writeTVar l KeyPress
-      (1,105,0) -> atomically $ writeTVar l KeyRelease
-      (1,106,1) -> atomically $ writeTVar r KeyPress
-      (1,106,0) -> atomically $ writeTVar r KeyRelease
-      _ -> return ()
-    print =<< atomically (readArrows arws)
+  forever $ readEvent h >>= \e -> case e of
+    (1,103,1) -> atomically $ writeTVar u KeyPress
+    (1,103,0) -> atomically $ writeTVar u KeyRelease
+    (1,108,1) -> atomically $ writeTVar d KeyPress
+    (1,108,0) -> atomically $ writeTVar d KeyRelease
+    (1,105,1) -> atomically $ writeTVar l KeyPress
+    (1,105,0) -> atomically $ writeTVar l KeyRelease
+    (1,106,1) -> atomically $ writeTVar r KeyPress
+    (1,106,0) -> atomically $ writeTVar r KeyRelease
+    _ -> return ()
 
 readEvent :: Handle -> IO (Word16,Word16,Int32)
 readEvent h = runGet (getLazyByteString 16 >> (,,) <$> getWord16le
