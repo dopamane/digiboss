@@ -19,20 +19,22 @@ import System.IO
 
 main :: IO ()
 main = do
-  (j,q,s) <- customExecParser (prefs $ showHelpOnError <> showHelpOnEmpty) $
+  (j,q,s,_) <- customExecParser (prefs $ showHelpOnError <> showHelpOnEmpty) $
     info (parser <**> simpleVersioner (showVersion version) <**> helper) $
     progDesc "DigiBoss realtime synthesizer"
   h <- atomically $ newDB j q s
   race_ (ui h) $ race_ (kybd h) $ runDB h
 
-parser :: Parser (Int,Natural,Int)
-parser = (,,)
+parser :: Parser (Int,Natural,Int,FilePath)
+parser = (,,,)
   <$> option auto (short 'j' <> metavar "INT" <> value 64 <> showDefault
     <> help "max concurrent jobs")
   <*> option auto (short 'q' <> metavar "INT" <> value 64 <> showDefault
     <> help "queue length")
   <*> option auto (short 's' <> metavar "INT" <> value 64 <> showDefault
     <> help "chunk size")
+  <*> option auto (short 'e' <> metavar "FILE" <> value "/dev/input/event3" <> showDefault
+    <> help "keyboard input")
 
 ui :: DBH -> IO ()
 ui h = hSetBuffering stdout NoBuffering >> readTVarIO (db h) >>= loop
@@ -140,8 +142,8 @@ newArrows = (,,,) <$> newTVarIO KeyRelease <*> newTVarIO KeyRelease
 readArrows :: Arrows -> STM (KeyState,KeyState,KeyState,KeyState)
 readArrows (u,d,l,r) = (,,,) <$> readTVar u <*> readTVar d <*> readTVar l <*> readTVar r
 
-ctrl :: FilePath -> Arrows -> IO ()
-ctrl f (u,d,l,r) = withBinaryFile f ReadMode $ \h -> do
+kybdEvents :: FilePath -> Arrows -> IO ()
+kybdEvents f (u,d,l,r) = withBinaryFile f ReadMode $ \h -> do
   hSetBuffering h NoBuffering
   forever $ readEvent h >>= \e -> case e of
     (1,103,1) -> atomically $ writeTVar u KeyPress
@@ -153,15 +155,14 @@ ctrl f (u,d,l,r) = withBinaryFile f ReadMode $ \h -> do
     (1,106,1) -> atomically $ writeTVar r KeyPress
     (1,106,0) -> atomically $ writeTVar r KeyRelease
     _ -> return ()
+  where
+    readEvent h = runGet (getLazyByteString 16 >> (,,) <$> getWord16le
+      <*> getWord16le <*> getInt32le) <$> BS.hGet h 24
 
-readEvent :: Handle -> IO (Word16,Word16,Int32)
-readEvent h = runGet (getLazyByteString 16 >> (,,) <$> getWord16le
-  <*> getWord16le <*> getInt32le) <$> BS.hGet h 24
-
-keys :: DBH -> Arrows -> String -> STM ()
-keys h arws n = newTBQueue (qlen h) >>= \q -> do
+arrows :: DBH -> String -> Arrows -> STM ()
+arrows h n arws = newTBQueue (qlen h) >>= \q -> do
   modifyTVar' (db h) (Sig n [] q:)
-  writeTChan (jb h) $ loop 1
+  writeTChan (jb h) $ loop 150
   where
     loop v = chunk 0 v >>= \cs ->
       join $ atomically $ readTVar (db h) >>= \d -> case lookupDB n d of
