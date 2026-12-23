@@ -132,7 +132,9 @@ kybd h ievt arws = race_ (kybdEvents ievt arws) $
       ["wav",f] -> atomically (wav h f) >> loop
       _ -> loop
 
+data Key = KUp | KDown | KLeft | KRight deriving (Eq, Read, Show)
 data KeyState = KeyPress | KeyRelease deriving (Eq, Read, Show)
+type KeyChan = TChan (Key,KeyState)
 
 -- | up, down, left, right
 type Arrows = (TVar KeyState,TVar KeyState,TVar KeyState,TVar KeyState)
